@@ -1,16 +1,14 @@
-# 米家智能温湿度计 3 Pro（MJWSD07MMC）可绑定固件 —— ESP32-C3
+# 米家智能温湿度计 3 Pro（MJWSD07MMC）可绑定固件 —— 大金 BRY88AB151K / ESP32
 
 **这是一个可以直接编译烧录、被米家 App 正常添加、数据能上报到云端的完整固件工程。**
-2026-11-13 实测（同一天跑通两次，一次在 multi_dev 档案、一次在本工程）：
 米家添加成功 → **温度 / 湿度 / CO₂ 三项同时出数** → 小爱同学能语音查询 → 网关解密广播上传云端。
 
-- 目标芯片：ESP32-C3（USB-Serial/JTAG 直连，一根 Type-C 线即可）
+- 目标芯片：大金 BRY88AB151K 板载**经典 ESP32（WROOM-32，UART0 焊盘烧录）**；亦支持 ESP32-S3 纯软件模拟模式
 - 模拟型号：米家智能温湿度计 3 Pro `MJWSD07MMC`，PID **0x9AB9**（国区 pdid 39609）
-- 上报内容：温度 / 湿度 / CO₂ / 电量（四个对象，三帧轮换）
-- 通道：MiBeacon V5 加密广播（网关用）+ 0xFE95 GATT（手机用，spec 7.1001/7.1002/8.1029/4.1003）
-
-> 只想看懂原理、不想烧板子？看 [`esp32/thermo_gatt`](../thermo_gatt) 的 README，链路图更完整。
-> 本工程与它骨架相同，差别只有三个（PID、对象号、分帧策略），代码里都标了 ★。
+- 真实传感器：HDC1080（温湿度）、CM1106（CO₂）、PM2005 / PM2105（PM2.5 / PM10）
+- 米家上报：温度 / 湿度 / CO₂ / 电量（MiBeacon V5 加密广播 + `0xFE95` GATT，spec `7.1001` / `7.1002` / `8.1029` / `4.1003`）
+- 本地扩展：全量明文广播（`0xDA1C`）、无线校准/配对/解绑（`0xDA1D`）、**蓝牙 OTA 刷机**（`0xDA1F`）、面板指示灯
+- 配套应用：[macOS 菜单栏应用 AirTray](../../macos/AirTray/README.md) ｜ [本地 BLE 协议文档](../../docs/protocol.md)
 
 ## 编译
 
@@ -38,6 +36,12 @@ idf.py -p COM6 erase-flash
 idf.py -p COM6 flash monitor
 ```
 
+> **使用 WCH-Link / 仅接 TX·RX·GND 的 USB 转串口时**：
+> 1. 若串口未接 EN/IO0 自动复位线，需先手动让板子进入下载模式：**短接 IO0 到 GND → 重新上电（或点触 EN 到 GND）→ 松开 IO0**，再用 `--before no_reset` 烧录。
+> 2. 部分 WCH-Link 在默认 460800 波特率下会丢包（报 `Invalid head of packet (0xFF)`），可改用 `-b 115200` 稳定烧录：
+>    `idf.py -p /dev/cu.usbmodemXXXX -b 115200 flash`。
+> 3. 烧录完成后若板子未自动重启，重新上电或点触一次 EN/RST 即可运行新固件。
+
 `monitor` 里应该看到：
 
 ```
@@ -45,6 +49,30 @@ I (166) T3PRO: spec table: 4 props (7.1001 / 7.1002 / 8.1029 / 4.1003)
 I (456) T3PRO: host synced, MAC xx:xx:xx:xx:xx:xx  bound=0     ← 全新待绑定
 I (909) T3PRO: ECDH prepare 390ms
 ```
+
+## 在 ESP32-S3 开发板上运行（纯软件模拟数据）
+
+没有大金 BRY88AB151K 板载传感器时，可以用普通 **ESP32-S3 开发板**（原生 USB 直连电脑）
+跑通完整流程：固件会切换到 `sensors_sim.c`，自动生成缓慢波动的**温度 / 湿度 / CO₂**，
+并模拟**电量**每 10 分钟下降 1%，广播、米家绑定、GATT Spec 通道与大金板完全一致。
+
+```bash
+cd esp32/t3pro_adv
+# 1. 叠加 S3 + 模拟传感器配置，指定目标芯片为 esp32s3（只需首次执行）
+idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.sim" set-target esp32s3
+
+# 2. 编译、烧录（PORT 换成实际的 /dev/cu.usbmodem* 或 COMx）
+idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.sim" build
+idf.py -p PORT flash monitor
+```
+
+与大金板的差异（均已通过 `sdkconfig.sim` + `Kconfig.projbuild` 隔离，不影响原工程）：
+- **传感器**：`CONFIG_T3PRO_SIM_SENSORS=y`，不初始化 I2C/UART1，避免占用 S3 的 GPIO19/20（USB 引脚）。
+- **按键**：改用开发板标准 **BOOT 键（GPIO0，内部上拉，低电平有效）**。短按开 120s 唤醒窗口，长按 5s 恢复出厂。
+- **控制台**：使用 S3 原生 **USB-Serial/JTAG**（`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`）。
+- **注意**：若板子之前运行的是占用 USB-OTG 的 TinyUSB 程序（如 `tusb_console` 示例），
+  软件复位可能无法进入下载模式，需**按住 BOOT 键拔插一次 USB 线**；刷入本固件后即可正常自动复位烧录。
+  若手动复位后停在 `waiting for download`，拔插一次 USB 线彻底断电即可清除 RTC 强制下载标志。
 
 ## 米家添加
 
@@ -141,7 +169,13 @@ spec pushed (26.1C / 58% / 480ppm / batt 90%)
    用户在配对过程中按 BOOT 完全没反应（现象和上一条一样：连接超时）。现在由 `btn_task`
    持续轮询：短按开 120s 唤醒窗口（`solicited` + 快广播 30~50ms），长按 5s 擦 NVS。
 
+## 本地扩展功能（v1.1.x）
+
+- **蓝牙 OTA 刷机**：首次串口刷入带 `partitions.csv`（双 OTA 分区）的固件后，后续升级可直接在 Mac App「设置 → 固件升级」中选择 `build/t3pro_adv.bin` 无线刷写，无需接线。
+- **指示灯**：GPIO26（主板内部灯）与 GPIO25（面板系统灯）支持未绑定慢闪、已绑定长亮、配对/OTA 快闪；GPIO4（CO₂）与 GPIO33（PM2.5）按污染阈值闪烁。
+- **无线管理**：通过 `0xDA1D` 特征值支持 Mac App 一键进入配对模式、清除米家绑定、CM1106 零点校准。
+
 ## 免责声明
 
-见仓库根目录 [NOTICE.md](../../NOTICE.md)。本项目仅用于学习研究，设备读数为模拟数据；
+见仓库根目录 [README.md](../../README.md) 的免责声明。本项目仅用于学习研究与闲置硬件再利用；
 不得用于冒充真实商品设备、绕过米家平台安全机制或其他违反平台协议的用途。

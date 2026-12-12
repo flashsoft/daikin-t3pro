@@ -1,0 +1,17 @@
+# ESP32-S3 开发板（无大金板载传感器）+ 纯软件模拟数据配置
+# 叠加在 sdkconfig.defaults 之后加载：
+#   idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.sim" set-target esp32s3
+#   idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.sim" build
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_T3PRO_SIM_SENSORS=y
+
+# 标准 ESP32-S3 开发板 BOOT 键（GPIO0，低电平有效，启用内部上拉）
+CONFIG_T3PRO_BUTTON_GPIO=0
+CONFIG_T3PRO_BUTTON_PULLUP=y
+
+# 原生 USB-Serial/JTAG 直连电脑（/dev/cu.usbmodem*）
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# 板载 16MB Flash（覆盖 sdkconfig.defaults 中的 4MB）
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"

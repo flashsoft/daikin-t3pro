@@ -33,6 +33,18 @@ bool daikin_sensors_init(void);
  */
 int daikin_sensors_read(int16_t *temp_x10, uint8_t *hum_pct, uint16_t *co2_ppm);
 
+/**
+ * 读取 PM2.5 / PM10（PM2005 / PM2105，I2C 23/22，地址 0x28）。
+ * 返回 1 表示本次检测完成且数值有效；返回 0 表示检测中/未就绪/未安装。
+ */
+int daikin_sensors_read_pm(uint16_t *pm25, uint16_t *pm10);
+
+/**
+ * CM1106 手动零点校准（协议: 11 03 03 [ppm_hi] [ppm_lo] [CS]）。
+ * 仅在室外新鲜空气（约 400~450ppm）中稳定后调用！返回 1 成功，0 失败。
+ */
+int daikin_sensors_calibrate_co2(uint16_t ppm);
+
 #ifdef __cplusplus
 }
 #endif

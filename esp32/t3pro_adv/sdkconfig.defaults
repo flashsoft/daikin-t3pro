@@ -8,7 +8,10 @@ CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
 # 板子经 RXD/TXD 焊盘走 UART0 刷写/监控，无 USB-Serial-JTAG
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
-CONFIG_PARTITION_TABLE_SINGLE_APP=y
+# 双 OTA 分区（支持 Mac App 通过 BLE 无线刷机）
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
 # IDF v6.0 的 mbedTLS 4.x 默认只暴露 PSA，legacy CCM/MD/ECP 要显式打开。
 # port/esp32/miot_port_esp32.c 走的是 legacy 接口（头在 mbedtls/private/ 下）。

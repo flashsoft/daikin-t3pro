@@ -42,6 +42,7 @@ static i2c_master_bus_handle_t s_bus;       /* 实际挂 HDC1080 的总线 */
 static i2c_master_dev_handle_t s_hdc;
 static bool s_i2c_ok;
 static bool s_uart_ok;
+static SemaphoreHandle_t s_uart_mutex;      /* CM1106 UART 读写互斥（主循环 vs 校准） */
 static int  s_th_fail_streak;
 static uint32_t s_last_diag;
 static bool s_diag_running;
@@ -427,6 +428,7 @@ bool daikin_sensors_init(void)
     if (err == ESP_OK) err = uart_set_pin(CM_UART, CM_TX_PIN, CM_RX_PIN,
                                           UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
     s_uart_ok = (err == ESP_OK);
+    if (s_uart_ok && !s_uart_mutex) s_uart_mutex = xSemaphoreCreateMutex();
     if (!s_uart_ok) ESP_LOGE(TAG, "cm1106 uart init failed: %s", esp_err_to_name(err));
 
     ESP_LOGI(TAG, "init done: hdc1080=%d cm1106=%d", s_i2c_ok, s_uart_ok);
@@ -507,21 +509,24 @@ static bool hdc1080_read(int16_t *temp_x10, uint8_t *hum_pct)
 static bool cm1106_read(uint16_t *co2_ppm)
 {
     if (!s_uart_ok) return false;
+    if (s_uart_mutex && xSemaphoreTake(s_uart_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) return false;
 
     uint8_t cmd[4] = { 0x11, 0x01, 0x01, 0x00 };
     cmd[3] = cm_crc(cmd, 3);
 
     uart_flush_input(CM_UART);
-    if (uart_write_bytes(CM_UART, cmd, 4) != 4) return false;
-
-    uint8_t resp[8];
-    int got = uart_read_bytes(CM_UART, resp, 8, pdMS_TO_TICKS(CM_RESP_TIMEOUT_MS));
-    if (got != 8) return false;
-    if (resp[0] != 0x16 || resp[1] != 0x05 || resp[2] != 0x01) return false;
-    if (resp[7] != cm_crc(resp, 7)) return false;
-
-    *co2_ppm = ((uint16_t)resp[3] << 8) | resp[4];
-    return true;
+    bool ok = false;
+    if (uart_write_bytes(CM_UART, cmd, 4) == 4) {
+        uint8_t resp[8];
+        int got = uart_read_bytes(CM_UART, resp, 8, pdMS_TO_TICKS(CM_RESP_TIMEOUT_MS));
+        if (got == 8 && resp[0] == 0x16 && resp[1] == 0x05 && resp[2] == 0x01 &&
+            resp[7] == cm_crc(resp, 7)) {
+            *co2_ppm = ((uint16_t)resp[3] << 8) | resp[4];
+            ok = true;
+        }
+    }
+    if (s_uart_mutex) xSemaphoreGive(s_uart_mutex);
+    return ok;
 }
 
 int daikin_sensors_read(int16_t *temp_x10, uint8_t *hum_pct, uint16_t *co2_ppm)
@@ -530,4 +535,79 @@ int daikin_sensors_read(int16_t *temp_x10, uint8_t *hum_pct, uint16_t *co2_ppm)
     if (hdc1080_read(temp_x10, hum_pct)) mask |= DAIKIN_SENS_TH;
     if (cm1106_read(co2_ppm))            mask |= DAIKIN_SENS_CO2;
     return mask;
+}
+
+/* ---------------- PM2005 / PM2105 @ pm25_bus (SDA=23, SCL=22, addr 0x28) ----------------
+ * 协议（与原厂 ESPHome pm2005.h / pm2105.h 兼容）：
+ *   直接读 12 字节（大端）：
+ *   P1=0x16(帧头) P2=长度 P3=状态(0x80=检测完成, 3=检测中, 2=故障, 1=关闭)
+ *   P4..P5=保留  P6..P7=PM2.5(µg/m³)  P8..P9=PM10(µg/m³)  P10..P11=测量模式
+ */
+#define PM25_ADDR  0x28
+int daikin_sensors_read_pm(uint16_t *pm25, uint16_t *pm10)
+{
+    uint8_t buf[12];
+    if (bb_start_rw(PM_SDA, PM_SCL, PM25_ADDR, 1) != 0) {
+        bb_stop(PM_SDA, PM_SCL);
+        return 0;
+    }
+    for (int i = 0; i < 12; i++) {
+        buf[i] = bb_read_byte(PM_SDA, PM_SCL, i < 11 ? 1 : 0);
+    }
+    bb_stop(PM_SDA, PM_SCL);
+
+    if (buf[0] != 0x16 || buf[2] != 0x80) {
+        ESP_LOGD(TAG, "pm25 not ready: hdr=%02x len=%02x state=%02x", buf[0], buf[1], buf[2]);
+        return 0;
+    }
+    uint16_t p25 = ((uint16_t)buf[5] << 8) | buf[6];
+    uint16_t p10 = ((uint16_t)buf[7] << 8) | buf[8];
+    if (p25 > 1000 || p10 > 2000) return 0;   /* 超量程视为无效帧 */
+    *pm25 = p25;
+    *pm10 = p10;
+    return 1;
+}
+
+/* 向 CM1106 发命令并读 4 字节 ACK（调用前需持有 s_uart_mutex） */
+static int cm1106_cmd_ack(const uint8_t *cmd, size_t len, const uint8_t expect[4])
+{
+    uart_flush_input(CM_UART);
+    if (uart_write_bytes(CM_UART, cmd, len) != (int)len) return 0;
+    uint8_t resp[4] = { 0 };
+    int got = uart_read_bytes(CM_UART, resp, sizeof(resp), pdMS_TO_TICKS(250));
+    if (got != 4) return 0;
+    return memcmp(resp, expect, 4) == 0;
+}
+
+int daikin_sensors_calibrate_co2(uint16_t ppm)
+{
+    if (!s_uart_ok || ppm < 300 || ppm > 2000) return 0;
+    if (s_uart_mutex && xSemaphoreTake(s_uart_mutex, pdMS_TO_TICKS(1500)) != pdTRUE) return 0;
+
+    /* 1. 先关闭 ABC，防止旧基线在手动校准后把数值拉回去
+     *    11 07 10 64 [02=关] [0F=15天] [01 90=400ppm] 64 [CS]，ACK = 16 01 10 D9 */
+    uint8_t abc_off[10] = { 0x11, 0x07, 0x10, 0x64, 0x02, 0x0F, 0x01, 0x90, 0x64, 0x00 };
+    abc_off[9] = cm_crc(abc_off, 9);
+    const uint8_t ack_abc[4] = { 0x16, 0x01, 0x10, 0xD9 };
+    int abc_ok = cm1106_cmd_ack(abc_off, sizeof(abc_off), ack_abc);
+
+    /* 2. 手动零点校准：11 03 03 [hi] [lo] [CS]，ACK = 16 01 03 E6 */
+    uint8_t cal[6] = { 0x11, 0x03, 0x03, (uint8_t)(ppm >> 8), (uint8_t)(ppm & 0xFF), 0x00 };
+    cal[5] = cm_crc(cal, 5);
+    const uint8_t ack_cal[4] = { 0x16, 0x01, 0x03, 0xE6 };
+    int cal_ok = cm1106_cmd_ack(cal, sizeof(cal), ack_cal);
+
+    /* 等待 1s 让 CM1106 完成内部校准参数写入，避免被打断 */
+    vTaskDelay(pdMS_TO_TICKS(1000));
+
+    /* 3. 重新开启 ABC 并重置为 1 天周期、400ppm 基准，让传感器以干净起点重新学习 */
+    uint8_t abc_on[10] = { 0x11, 0x07, 0x10, 0x64, 0x00, 0x01, 0x01, 0x90, 0x64, 0x00 };
+    abc_on[9] = cm_crc(abc_on, 9);
+    int abc_re = cm1106_cmd_ack(abc_on, sizeof(abc_on), ack_abc);
+
+    if (s_uart_mutex) xSemaphoreGive(s_uart_mutex);
+
+    ESP_LOGW(TAG, "cm1106 calib %uppm: abc_off=%d cal=%d abc_reset=%d",
+             ppm, abc_ok, cal_ok, abc_re);
+    return cal_ok;
 }

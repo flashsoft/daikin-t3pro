@@ -1,0 +1,25 @@
+menu "T3Pro Device Configuration"
+
+    config T3PRO_SIM_SENSORS
+        bool "Use simulated sensor data (no HDC1080/CM1106 hardware)"
+        default n
+        help
+            Replace the Daikin on-board HDC1080 (I2C) and CM1106 (UART1)
+            drivers with a software simulator generating smoothly varying
+            temperature, humidity and CO2 readings (plus simulated battery).
+
+    config T3PRO_BUTTON_GPIO
+        int "Button GPIO (short-press wake / long-press 5s factory reset)"
+        default 34
+        help
+            Daikin BRY88AB151K panel key SW1 is on GPIO34 (input-only).
+            Standard ESP32-S3 devkits use GPIO0 (BOOT button).
+
+    config T3PRO_BUTTON_PULLUP
+        bool "Enable internal pull-up on button GPIO"
+        default n
+        help
+            Enable for standard active-low BOOT buttons (GPIO0 on ESP32-S3).
+            Leave disabled for the Daikin board which has external bias.
+
+endmenu

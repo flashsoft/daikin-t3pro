@@ -5,6 +5,13 @@ sdkconfig.old
 dependencies.lock
 managed_components/
 
+# Swift / macOS build artifacts
+.build/
+.swiftpm/
+macos/AirTray/build/
+*.xcodeproj/
+xcuserdata/
+
 # Python
 __pycache__/
 *.pyc

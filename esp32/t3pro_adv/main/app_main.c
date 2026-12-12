@@ -27,6 +27,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+#include "sdkconfig.h"
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
@@ -51,6 +53,8 @@
 
 #include "gatt_miot.h"
 #include "sensors.h"
+#include "ota_ble.h"
+#include "version.h"
 
 void miot_port_esp32_crypto_init(void);
 
@@ -88,6 +92,11 @@ static uint16_t v_co2  = 480;           /* ppm    */
 static uint8_t  v_batt = 90;            /* %      —— 板子无电池检测，固定值 */
 static uint32_t s_wake_until;           /* 按键唤醒窗口截止（ms） */
 static uint32_t s_last_sensor;          /* 上次传感器轮询时刻 */
+static uint16_t v_pm25 = 0;             /* PM2.5 µg/m³ */
+static uint16_t v_pm10 = 0;             /* PM10  µg/m³ */
+static uint8_t  s_health = 0;           /* bit0=TH bit1=CO2 bit2=PM 读取正常 */
+static uint16_t s_local_seq = 0;        /* 本地全量广播序号 */
+static bool     s_bt_ready = false;     /* NimBLE host 已同步 */
 
 #define SENSOR_POLL_MS  10000           /* 与原 ESPHome cm1106 update_interval 一致 */
 
@@ -105,13 +114,22 @@ static void sensor_tick(void)
     if (mask & DAIKIN_SENS_CO2) {
         v_co2 = c;
     }
-    if (mask) {
-        ESP_LOGI(TAG, "sensor: %.1fC  %u%%  %uppm%s",
-                 (double)v_temp / 10.0, v_hum, v_co2,
-                 (mask & DAIKIN_SENS_TH) ? "" : " (th stale)");
-    } else {
-        ESP_LOGW(TAG, "sensor: all failed this round");
+    s_health = (uint8_t)(mask & 0x03);
+    if (daikin_sensors_read_pm(&v_pm25, &v_pm10)) {
+        s_health |= 0x04;
     }
+    ESP_LOGI(TAG, "sensor: %.1fC  %u%%  %uppm  PM2.5=%u PM10=%u  health=0x%02x%s",
+             (double)v_temp / 10.0, v_hum, v_co2, v_pm25, v_pm10, s_health,
+             (mask & DAIKIN_SENS_TH) ? "" : " (th stale)");
+
+#if CONFIG_T3PRO_SIM_SENSORS
+    /* 模拟电量：每 10 分钟下降 1%，降至 20% 后回到 100% 循环 */
+    static uint8_t s_batt_ticks;
+    if (++s_batt_ticks >= 60) {
+        s_batt_ticks = 0;
+        v_batt = (v_batt <= 20) ? 100 : (uint8_t)(v_batt - 1);
+    }
+#endif
 }
 
 static const char *const k_names[FRAME_SLOTS] = {
@@ -372,6 +390,79 @@ static void adv_refresh(void)
     adv_start();
 }
 
+/* ---------------- 本地全量明文广播（UUID 0xDA1C，不影响米家） ----------------
+ * 每 4 轮插播 1 次（约 6s 一次），不含 0xFE95，米家 App / 网关自动忽略。
+ * Payload 22B（小端，前 19B 与旧版完全兼容）：
+ *   [0] 0xD1 魔数  [1] 0x01 协议版本
+ *   [2..3]  temp_x10 (i16, 0.1℃)   [4..5] hum_x10 (u16, 0.1%)
+ *   [6..7]  co2_ppm  (u16)         [8..9] pm25    (u16, µg/m³)
+ *   [10..11] pm10    (u16)         [12..13] hcho_x100 (0.01mg/m³, 0xFFFF=无)
+ *   [14] batt (%)  [15] health(bit0 TH,1 CO2,2 PM,3 HCHO)
+ *   [16] state(bit0 bound,1 connected)  [17..18] seq (u16)
+ *   [19] fw_major  [20] fw_minor  [21] fw_patch   （v1.1.0 起上报固件版本）
+ */
+#define LOCAL_ADV_UUID  0xDA1C
+static void adv_start_local(void)
+{
+    if (gatt_miot_is_connected()) return;
+    if (ble_gap_adv_active()) ble_gap_adv_stop();
+
+    uint8_t pld[22];
+    int16_t t10 = v_temp;
+    uint16_t h10 = (uint16_t)v_hum * 10;
+    uint16_t hcho = 0xFFFF;
+    uint8_t st = (uint8_t)((s_auth.bound ? 0x01 : 0) | (gatt_miot_is_connected() ? 0x02 : 0));
+    uint16_t seq = ++s_local_seq;
+
+    pld[0] = 0xD1; pld[1] = 0x01;
+    pld[2] = (uint8_t)t10;        pld[3] = (uint8_t)(t10 >> 8);
+    pld[4] = (uint8_t)h10;        pld[5] = (uint8_t)(h10 >> 8);
+    pld[6] = (uint8_t)v_co2;      pld[7] = (uint8_t)(v_co2 >> 8);
+    pld[8] = (uint8_t)v_pm25;     pld[9] = (uint8_t)(v_pm25 >> 8);
+    pld[10] = (uint8_t)v_pm10;    pld[11] = (uint8_t)(v_pm10 >> 8);
+    pld[12] = (uint8_t)hcho;      pld[13] = (uint8_t)(hcho >> 8);
+    pld[14] = v_batt;
+    pld[15] = s_health;
+    pld[16] = st;
+    pld[17] = (uint8_t)seq;       pld[18] = (uint8_t)(seq >> 8);
+    pld[19] = T3PRO_FW_VER_MAJOR;
+    pld[20] = T3PRO_FW_VER_MINOR;
+    pld[21] = T3PRO_FW_VER_PATCH;
+
+    uint8_t sd[28];
+    sd[0] = 0x1C; sd[1] = 0xDA;   /* UUID 0xDA1C LE */
+    memcpy(sd + 2, pld, sizeof(pld));
+
+    static const ble_uuid16_t uuid_local = BLE_UUID16_INIT(LOCAL_ADV_UUID);
+    struct ble_hs_adv_fields f;
+    memset(&f, 0, sizeof(f));
+    f.uuids16 = &uuid_local;
+    f.num_uuids16 = 1;
+    f.uuids16_is_complete = 1;
+    f.svc_data_uuid16 = sd;
+    f.svc_data_uuid16_len = (uint8_t)(2 + sizeof(pld));   /* 严格按实际有效字节数：24B，整包 30B ≤ 31B */
+    int rc = ble_gap_adv_set_fields(&f);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "local adv_set_fields rc=%d", rc);
+        return;
+    }
+
+    /* 清掉米家广播的扫描响应，避免携带 MJWSD07MMC/V2 信标造成混淆 */
+    struct ble_hs_adv_fields rsp;
+    memset(&rsp, 0, sizeof(rsp));
+    ble_gap_adv_rsp_set_fields(&rsp);
+
+    struct ble_gap_adv_params p;
+    memset(&p, 0, sizeof(p));
+    p.conn_mode = BLE_GAP_CONN_MODE_UND;    /* 可被 Mac 连接以执行 0xDA1D 校准 */
+    p.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    p.itvl_min = 96;                        /* 60~120ms，兼顾广播接收与连接响应 */
+    p.itvl_max = 192;
+    ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &p, gap_event_cb, NULL);
+    ESP_LOGI(TAG, "local adv seq=%u: %.1fC %u%% %uppm PM2.5=%u PM10=%u",
+             seq, (double)v_temp / 10.0, v_hum, v_co2, v_pm25, v_pm10);
+}
+
 /* ---------------- GAP 事件 ---------------- */
 static int gap_event_cb(struct ble_gap_event *event, void *arg)
 {
@@ -390,6 +481,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_DISCONNECT:
         gatt_miot_on_disconnect();
+        ota_ble_on_disconnect();
         miot_auth_on_disconnect(&s_auth);
         miot_device_session_reset(&s_dev);
         s_logged_in = 0;
@@ -450,6 +542,7 @@ static void on_sync(void)
         esp_read_mac(mac, ESP_MAC_BT);
         for (int i = 0; i < 6; i++) s_mac_air[i] = mac[5 - i];
     }
+    s_bt_ready = true;
     ESP_LOGI(TAG, "host synced, MAC %02X:%02X:%02X:%02X:%02X:%02X  bound=%d",
              s_mac_air[5], s_mac_air[4], s_mac_air[3],
              s_mac_air[2], s_mac_air[1], s_mac_air[0], s_auth.bound);
@@ -479,8 +572,17 @@ static void host_task(void *param)
  * ★必须在运行期持续监听，不能只在 app_main 里读一次：早前那版只在启动
  *   瞬间检查电平，用户配对时怎么按 BOOT 都没反应，App 干等 30s 报「连接超时」
  *   （2026-11-13 现场实证：设备端零 CONNECT 事件）。 */
-#define SW1_PIN 34
+#define SW1_PIN CONFIG_T3PRO_BUTTON_GPIO
 static int s_sw1_idle;                  /* 空闲电平（开机采样一次） */
+
+/* 开启 120s 配对唤醒窗口（短按 SW1 或 Mac App 蓝牙指令触发） */
+void t3pro_trigger_bind_window(void)
+{
+    s_wake_until = now_ms() + WAKE_WINDOW_MS;
+    ESP_LOGW(TAG, "bind window opened for %ds (solicited adv + fast)", WAKE_WINDOW_MS / 1000);
+    build_frame(s_idx);
+    adv_refresh();
+}
 
 static void btn_task(void *arg)
 {
@@ -499,24 +601,58 @@ static void btn_task(void *arg)
                 }
             }
             if (ms >= 60) {
-                s_wake_until = now_ms() + WAKE_WINDOW_MS;
-                ESP_LOGW(TAG, "SW1 press %dms -> wake window %ds (solicited adv + fast)",
-                         ms, WAKE_WINDOW_MS / 1000);
-                build_frame(s_idx);
-                adv_refresh();
+                t3pro_trigger_bind_window();
             }
         }
         vTaskDelay(pdMS_TO_TICKS(30));
     }
 }
 
+/* 清除米家绑定身份（保留帧计数器与 OTA 分区），供本地 GATT 解绑指令调用 */
+void t3pro_factory_unbind(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_key(h, NVS_KEY_ID);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    memset(&s_auth.id, 0, sizeof(s_auth.id));
+    s_auth.bound = 0;
+    ESP_LOGW(TAG, "*** UNBIND: identity erased from NVS ***");
+}
+
 void app_main(void)
 {
+    ESP_LOGI(TAG, "===== Daikin T3Pro FW v%s =====", T3PRO_FW_VERSION_STR);
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         nvs_flash_erase();
         nvs_flash_init();
     }
+
+    /* 状态与空气质量指示灯（高电平点亮）：
+     *   GPIO26 = 主板内部灯，GPIO25 = 面板系统灯
+     *   GPIO4  = 面板 CO2 灯，GPIO33 = 面板 PM2.5 灯，GPIO32 = 面板 TVOC/甲醛灯（预留） */
+#define INTERNAL_LED_GPIO 26
+#define PANEL_LED_SYS     25
+#define PANEL_LED_CO2     4
+#define PANEL_LED_PM25    33
+#define PANEL_LED_TVOC    32
+
+    gpio_config_t led_io = {
+        .pin_bit_mask = (1ULL << INTERNAL_LED_GPIO) | (1ULL << PANEL_LED_SYS) |
+                        (1ULL << PANEL_LED_CO2) | (1ULL << PANEL_LED_PM25) | (1ULL << PANEL_LED_TVOC),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    };
+    gpio_config(&led_io);
+    gpio_set_level(INTERNAL_LED_GPIO, 0);
+    gpio_set_level(PANEL_LED_SYS, 0);
+    gpio_set_level(PANEL_LED_CO2, 0);
+    gpio_set_level(PANEL_LED_PM25, 0);
+    gpio_set_level(PANEL_LED_TVOC, 0);
 
     /* SW1(GPIO34) 两种按法（运行期持续监听，见下方 btn_task）：
      *   短按 —— 真机「蓝牙按键」的等价动作：开 120s 唤醒窗口（solicited=1 + 快广播）
@@ -525,15 +661,19 @@ void app_main(void)
      * App 会认为设备已属于某个账号，再也进不了"添加设备"流程。
      * GPIO34 仅输入、无内部上下拉，只配 input，电平极性开机自适应。 */
     gpio_config_t io = {
-        .pin_bit_mask = 1ULL << 34,
+        .pin_bit_mask = 1ULL << SW1_PIN,
         .mode = GPIO_MODE_INPUT,
+#ifdef CONFIG_T3PRO_BUTTON_PULLUP
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+#else
         .pull_up_en = GPIO_PULLUP_DISABLE,
+#endif
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
     };
     gpio_config(&io);
     vTaskDelay(pdMS_TO_TICKS(50));
-    s_sw1_idle = gpio_get_level(34);
-    ESP_LOGI(TAG, "SW1 on GPIO34, idle level=%d (0=low-active,1=high-active)", s_sw1_idle);
+    s_sw1_idle = gpio_get_level(SW1_PIN);
+    ESP_LOGI(TAG, "SW1 on GPIO%d, idle level=%d (0=low-active,1=high-active)", SW1_PIN, s_sw1_idle);
     xTaskCreate(btn_task, "btn", 3072, NULL, 3, NULL);
 
     /* 板载传感器（HDC1080 I2C 19/21 + CM1106 UART1 16/17） */
@@ -615,6 +755,40 @@ void app_main(void)
             adv_refresh();
         }
 
+        /* 指示灯统一驱动（主循环 50ms 节拍）：
+         *   快闪 = 100ms 翻转；慢闪 = 1000ms 翻转 */
+        {
+            static uint16_t s_led_tick;
+            static int s_fast_lvl, s_slow_lvl;
+            s_led_tick++;
+            if ((s_led_tick % 2) == 0) s_fast_lvl = !s_fast_lvl;
+            if ((s_led_tick % 20) == 0) s_slow_lvl = !s_slow_lvl;
+
+            /* 系统灯（内部 GPIO26 + 面板 GPIO25） */
+            int sys_lvl;
+            if (ota_ble_is_active() || !s_bt_ready || win_active()) {
+                sys_lvl = s_fast_lvl;
+            } else if (!s_auth.bound) {
+                sys_lvl = s_slow_lvl;
+            } else {
+                sys_lvl = 1;
+            }
+            gpio_set_level(INTERNAL_LED_GPIO, sys_lvl);
+            gpio_set_level(PANEL_LED_SYS, sys_lvl);
+
+            /* 面板 CO2 灯（GPIO4）：<1000 灭 / 1000~1500 慢闪 / >=1500 快闪 */
+            int co2_lvl = 0;
+            if (v_co2 >= 1500) co2_lvl = s_fast_lvl;
+            else if (v_co2 >= 1000) co2_lvl = s_slow_lvl;
+            gpio_set_level(PANEL_LED_CO2, co2_lvl);
+
+            /* 面板 PM2.5 灯（GPIO33）：<=75 灭 / 75~150 慢闪 / >150 快闪 */
+            int pm_lvl = 0;
+            if (v_pm25 > 150) pm_lvl = s_fast_lvl;
+            else if (v_pm25 > 75) pm_lvl = s_slow_lvl;
+            gpio_set_level(PANEL_LED_PM25, pm_lvl);
+        }
+
         /* 唤醒窗口到期：把广播里的 solicited 位清掉，回到常态形态
          * （长期置位会让网关以为设备一直有待传数据） */
         {
@@ -638,13 +812,20 @@ void app_main(void)
         if (!gatt_miot_is_connected()) {
             if (t - last_adv >= ADV_PERIOD_MS) {
                 last_adv = t;
-                s_idx = (s_idx + 1) % FRAME_SLOTS;
-                s_fcnt++;
-                if ((s_fcnt % 10) == 0) fcnt_save();
-                if (build_frame(s_idx) >= 0) {
-                    adv_refresh();
-                    ESP_LOGD(TAG, "adv#%d %-13s frame=%dB cnt=%lu",
-                             s_idx + 1, k_names[s_idx], s_flen, (unsigned long)s_fcnt);
+                static uint8_t s_adv_slot;
+                if (++s_adv_slot >= 4) {
+                    /* 每 4 轮插播 1 帧本地全量明文数据（约 6s 一次） */
+                    s_adv_slot = 0;
+                    adv_start_local();
+                } else {
+                    s_idx = (s_idx + 1) % FRAME_SLOTS;
+                    s_fcnt++;
+                    if ((s_fcnt % 10) == 0) fcnt_save();
+                    if (build_frame(s_idx) >= 0) {
+                        adv_refresh();
+                        ESP_LOGD(TAG, "adv#%d %-13s frame=%dB cnt=%lu",
+                                 s_idx + 1, k_names[s_idx], s_flen, (unsigned long)s_fcnt);
+                    }
                 }
             }
         } else if (s_logged_in && t - s_last_spec >= 5000) {
