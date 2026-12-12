@@ -51,13 +51,15 @@ cd ../macos/AirTray
 ├── src/ + include/ + port/    # 米家 BLE 协议栈（MiBeacon v5 / Spec v2）
 ├── esp32/t3pro_adv/           # ESP-IDF 固件（含双 OTA 分区表与 S3 模拟配置）
 ├── macos/AirTray/             # macOS 原生菜单栏应用（SwiftUI，零三方依赖）
-└── docs/protocol.md           # 本地广播 / 校准 / 配对 / OTA 协议格式
+└── docs/                      # 协议规范与桥接限制文档
 ```
 
-- 固件详细说明与踩坑记录：[esp32/t3pro_adv/README.md](esp32/t3pro_adv/README.md)
-- Mac App 说明：[macos/AirTray/README.md](macos/AirTray/README.md)
+- **本地扩展协议**（广播 `0xDA1C` / 校准 / 配对 / OTA）：[docs/protocol.md](docs/protocol.md)
+- **米家 BLE Spec v2 协议规范**（上游）：[docs/mijia-ble-protocol.md](docs/mijia-ble-protocol.md)
+- **大金桥接槽位与上云限制**（上游）：[docs/daikin-mibeacon-limits.md](docs/daikin-mibeacon-limits.md)
+- 固件详细说明：[esp32/t3pro_adv/README.md](esp32/t3pro_adv/README.md) ｜ Mac App 说明：[macos/AirTray/README.md](macos/AirTray/README.md)
 
 ## 致谢与免责
 
-- 底层协议栈源自 [MYHealer/daikin-t3pro](https://github.com/MYHealer/daikin-t3pro)（`miot-ble-sdk`）；传感器引脚与 PM2005/PM2105 协议参考 [louliangsheng/daikin-air-sensor](https://github.com/louliangsheng/daikin-air-sensor)。
-- 本项目仅用于个人学习研究与闲置硬件再利用，请勿用于冒充商品设备或违反平台规则的用途；刷机前建议备份原机固件。
+- 底层协议栈源自 [haohaozi328-arch/miot-ble-sdk](https://github.com/haohaozi328-arch/miot-ble-sdk)（经 [MYHealer/daikin-t3pro](https://github.com/MYHealer/daikin-t3pro) 移植），遵循其非商业许可协议（见 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md)）；传感器引脚与 PM2005/PM2105 协议参考 [louliangsheng/daikin-air-sensor](https://github.com/louliangsheng/daikin-air-sensor)。
+- 本项目仅供个人学习研究与闲置硬件再利用，与小米公司无任何隶属或授权关系，禁止商业用途；刷机前建议备份原机固件。
