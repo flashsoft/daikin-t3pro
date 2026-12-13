@@ -57,6 +57,19 @@ struct SettingsTabView: View {
                 .padding(.vertical, 10)
                 Divider().padding(.leading, 14)
 
+                if let st = store.pmStatus {
+                    HStack {
+                        Text("PM2.5 模块").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(pmModuleText(st))
+                            .font(.system(size: 12))
+                            .foregroundStyle(st.state == 0 ? .blue : (st.state == 1 ? .orange : .green))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    Divider().padding(.leading, 14)
+                }
+
                 HStack {
                     Text("开机自动启动").foregroundStyle(.secondary)
                     Spacer()
@@ -170,6 +183,18 @@ struct SettingsTabView: View {
         if h & 2 == 0 { bad.append("CO₂") }
         if h & 4 == 0 { bad.append("PM") }
         return bad.joined(separator: " ") + " 异常"
+    }
+
+    private func pmModuleText(_ st: PMWorkStatus) -> String {
+        let now = Date()
+        let el = st.liveElapsed(at: now)
+        let rem = st.liveRemain(at: now)
+        let elStr = String(format: "%d分%02d秒", el / 60, el % 60)
+        let remStr = String(format: "%d分%02d秒", rem / 60, rem % 60)
+        if st.state == 0 {
+            return "休眠中 · 已休眠 \(elStr) · \(remStr)后开启"
+        }
+        return "\(st.stateText) · 已开启 \(elStr) · 剩余 \(remStr)"
     }
 
     private func statusCard(title: String, value: String, color: Color) -> some View {

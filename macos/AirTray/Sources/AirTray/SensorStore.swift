@@ -23,6 +23,29 @@ struct AirReading: Identifiable {
     let fwVersion: String? // 固件版本，如 "1.1.1"
 }
 
+struct PMWorkStatus {
+    let state: UInt8          // 0=休眠中 1=预热中 2=测量中
+    let elapsedSec: Int       // 当前阶段已持续秒数
+    let remainSec: Int        // 距下次状态切换秒数
+    let cycleSec: Int         // 完整周期秒数
+    let updatedAt: Date
+
+    var stateText: String {
+        switch state {
+        case 1: return "预热中"
+        case 2: return "测量中"
+        default: return "休眠中"
+        }
+    }
+
+    func liveRemain(at now: Date) -> Int {
+        max(0, remainSec - Int(now.timeIntervalSince(updatedAt)))
+    }
+    func liveElapsed(at now: Date) -> Int {
+        elapsedSec + Int(now.timeIntervalSince(updatedAt))
+    }
+}
+
 struct DeviceState: Identifiable {
     let id: UUID                  // CBPeripheral.identifier
     var peripheral: CBPeripheral
@@ -32,6 +55,7 @@ struct DeviceState: Identifiable {
     var lastUpdate: Date?
     var lastSeen: Date = Date()
     var lastSeq: UInt16?
+    var pmStatus: PMWorkStatus?
 
     var isOnline: Bool { Date().timeIntervalSince(lastSeen) < 15 }
 }
@@ -149,6 +173,7 @@ final class SensorStore: NSObject, ObservableObject, CBCentralManagerDelegate, C
     var latest: AirReading? { selectedDevice?.latest }
     var history: [AirReading] { selectedDevice?.history ?? [] }
     var lastUpdate: Date? { selectedDevice?.lastUpdate }
+    var pmStatus: PMWorkStatus? { selectedDevice?.pmStatus }
 
     func bleTarget() -> (CBCentralManager, CBPeripheral)? {
         guard btState == .poweredOn, let id = selectedDeviceID, let dev = devices[id] else { return nil }
@@ -214,13 +239,26 @@ final class SensorStore: NSObject, ObservableObject, CBCentralManagerDelegate, C
         let localData = svcData[CBUUID(string: "DA1C")]
         let hasMijia = svcData[CBUUID(string: "FE95")] != nil
 
+        let mfrData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+
         MainActor.assumeIsolated {
             if let data = localData, data.count >= 20 {
                 self.ingest(data, from: peripheral)
+                if let mfr = mfrData { self.ingestPMStatus(mfr, for: peripheral.identifier) }
             } else if hasMijia, self.devices.isEmpty {
                 self.sawMijiaOnly = true
             }
         }
+    }
+
+    private func ingestPMStatus(_ mfr: Data, for id: UUID) {
+        let b = [UInt8](mfr)
+        guard b.count >= 10, b[0] == 0x1C, b[1] == 0xDA, devices[id] != nil else { return }
+        let elapsed = Int(UInt16(b[3]) | (UInt16(b[4]) << 8))
+        let remain = Int(UInt16(b[5]) | (UInt16(b[6]) << 8))
+        let cycle = Int(UInt16(b[7]) | (UInt16(b[8]) << 8))
+        devices[id]?.pmStatus = PMWorkStatus(state: b[2], elapsedSec: elapsed,
+                                             remainSec: remain, cycleSec: cycle, updatedAt: Date())
     }
 
     private func ingest(_ data: Data, from peripheral: CBPeripheral) {

@@ -78,3 +78,12 @@ int daikin_sensors_calibrate_co2(uint16_t ppm)
     (void)ppm;
     return 1;
 }
+
+pm_duty_state_t daikin_sensors_pm_duty_tick(uint16_t *pm25, uint16_t *pm10,
+                                            uint16_t *elapsed_sec, uint16_t *remain_sec)
+{
+    int ok = daikin_sensors_read_pm(pm25, pm10);
+    if (elapsed_sec) *elapsed_sec = 12;
+    if (remain_sec) *remain_sec = 248;
+    return ok ? PM_DUTY_SLEEP : PM_DUTY_MEASURE;
+}

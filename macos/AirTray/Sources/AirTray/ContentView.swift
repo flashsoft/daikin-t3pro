@@ -244,7 +244,7 @@ struct ContentView: View {
         let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
         return LazyVGrid(columns: cols, spacing: 8) {
             metricCard(title: "PM2.5", value: "\(r.pm25)", unit: "µg/m³",
-                       level: AQLevel.pm25(r.pm25), subtitle: pmText(r.pm25)) { openHistory(.pm25) }
+                       level: pmCardLevel(), subtitle: pmCardSubtitle(r)) { openHistory(.pm25) }
 
             metricCard(title: "PM10", value: "\(r.pm10)", unit: "µg/m³",
                        level: AQLevel.pm10(r.pm10), subtitle: pmText(r.pm10)) { openHistory(.pm10) }
@@ -342,6 +342,28 @@ struct ContentView: View {
         switch l { case .fresh: return "适合专注工作"; case .good: return "适合日常活动"; case .fair: return "可适当开窗通风"; case .poor: return "长时间停留易困倦" }
     }
     private func pmText(_ v: Int) -> String { v <= 35 ? "优" : (v <= 75 ? "良" : "轻度污染") }
+
+    private func pmCardLevel() -> AQLevel {
+        guard let st = store.pmStatus else { return .fresh }
+        switch st.state {
+        case 2: return .fresh      // 测量中：绿点
+        case 1: return .fair       // 预热中：橙点
+        default: return .good      // 休眠中：黄/蓝点
+        }
+    }
+
+    private func pmCardSubtitle(_ r: AirReading) -> String {
+        guard let st = store.pmStatus else { return pmText(r.pm25) }
+        let rem = st.liveRemain(at: tick)
+        if st.state == 0 {
+            return "休眠 · \(fmtMMSS(rem))后开启"
+        }
+        return "\(st.stateText) · 剩\(fmtMMSS(rem))"
+    }
+
+    private func fmtMMSS(_ s: Int) -> String {
+        String(format: "%02d:%02d", s / 60, s % 60)
+    }
     private func tempLevel(_ t: Double) -> AQLevel { (18...28).contains(t) ? .fresh : .good }
     private func tempText(_ t: Double) -> String { t < 18 ? "偏冷" : (t > 28 ? "偏热" : "舒适") }
     private func humLevel(_ h: Double) -> AQLevel { (35...70).contains(h) ? .fresh : .good }

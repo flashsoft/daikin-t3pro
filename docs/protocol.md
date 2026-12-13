@@ -33,6 +33,21 @@ AD Structure 总长 30 字节（含 `0xDA1C` 16-bit UUID 列表与 Service Data�
 | 20 | 1 | fw_minor | 固件次版本号 |
 | 21 | 1 | fw_patch | 固件修订号 |
 
+### 扫描响应包：PM2.5 间歇测量状态（v1.1.5 起）
+
+为延长激光风扇寿命，PM2.5 采用间歇测量：**每 300s 为一个周期，唤醒测量 40s（前 10s 预热、后 30s 采样），随后发送 I2C 关闭测量指令让风扇停转休眠 260s**（CO₂ 与温湿度保持连续测量以保证 ABC 精度）。
+
+本地广播的**扫描响应包（Scan Response）**通过 Manufacturer Data（AD type `0xFF`）携带 10 字节状态，Mac 主动扫描即可免连接获取精确倒计时：
+
+| 偏移 | 长度 | 字段 | 说明 |
+|---|---|---|---|
+| 0 | 2 | magic | 固定 `1C DA`（小端 `0xDA1C`） |
+| 2 | 1 | pm_state | `0`=休眠中，`1`=预热中，`2`=测量中 |
+| 3 | 2 | elapsed_sec | `uint16 LE`，当前阶段已持续秒数 |
+| 5 | 2 | remain_sec | `uint16 LE`，距下次状态切换秒数 |
+| 7 | 2 | cycle_sec | `uint16 LE`，完整周期秒数（默认 `300`） |
+| 9 | 1 | pm_health | `1`=最近一轮采样有效，`0`=异常 |
+
 ## 3. 设备管理特征值（`0xDA1C` 服务 / `0xDA1D` 特征值）
 
 属性：`Write` / `Write Without Response` / `Read` / `Notify`。

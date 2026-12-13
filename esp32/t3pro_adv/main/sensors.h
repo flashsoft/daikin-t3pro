@@ -39,6 +39,17 @@ int daikin_sensors_read(int16_t *temp_x10, uint8_t *hum_pct, uint16_t *co2_ppm);
  */
 int daikin_sensors_read_pm(uint16_t *pm25, uint16_t *pm10);
 
+/** PM2.5 间歇测量工作状态 */
+typedef enum {
+    PM_DUTY_SLEEP = 0,      /* 休眠中（风扇停转） */
+    PM_DUTY_WARMUP = 1,     /* 预热中（风扇启动） */
+    PM_DUTY_MEASURE = 2,    /* 测量采样中 */
+} pm_duty_state_t;
+
+/** 周期驱动 PM2.5 间歇测量（每 5 分钟唤醒测 40s，其余时间风扇休眠）；返回当前状态 */
+pm_duty_state_t daikin_sensors_pm_duty_tick(uint16_t *pm25, uint16_t *pm10,
+                                            uint16_t *elapsed_sec, uint16_t *remain_sec);
+
 /**
  * CM1106 手动零点校准（协议: 11 03 03 [ppm_hi] [ppm_lo] [CS]）。
  * 仅在室外新鲜空气（约 400~450ppm）中稳定后调用！返回 1 成功，0 失败。

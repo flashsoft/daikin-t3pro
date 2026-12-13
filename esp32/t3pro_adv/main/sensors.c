@@ -568,6 +568,107 @@ int daikin_sensors_read_pm(uint16_t *pm25, uint16_t *pm10)
     return 1;
 }
 
+/* ---------------- PM2005 / PM2105 间歇测量（风扇休眠节能） ----------------
+ * I2C 写命令（7B，地址 0x28）：16 07 [cmd] [p4] [p5] [p6] [P1^P2^...^P6]
+ *   cmd=1 关闭测量（风扇停转，待机 <20mA）；cmd=2 打开连续测量
+ * 周期：每 300s 唤醒测量 40s（前 10s 预热，后 30s 采样），随后关闭测量休眠 260s。
+ */
+#define PM_CYCLE_TOTAL_SEC   300
+#define PM_MEASURE_SEC       40
+#define PM_WARMUP_SEC        10
+
+static bool pm_write_cmd(uint8_t cmd, uint8_t p4, uint8_t p5, uint8_t p6)
+{
+    uint8_t f[7] = { 0x16, 0x07, cmd, p4, p5, p6, 0x00 };
+    f[6] = f[0] ^ f[1] ^ f[2] ^ f[3] ^ f[4] ^ f[5];
+    if (bb_start_rw(PM_SDA, PM_SCL, PM25_ADDR, 0) != 0) {
+        bb_stop(PM_SDA, PM_SCL);
+        return false;
+    }
+    for (int i = 0; i < 7; i++) {
+        if (bb_write_byte(PM_SDA, PM_SCL, f[i]) != 0) {
+            bb_stop(PM_SDA, PM_SCL);
+            return false;
+        }
+    }
+    bb_stop(PM_SDA, PM_SCL);
+    return true;
+}
+
+int daikin_pm_sample_ok = 0;
+
+pm_duty_state_t daikin_sensors_pm_duty_tick(uint16_t *pm25, uint16_t *pm10,
+                                            uint16_t *elapsed_sec, uint16_t *remain_sec)
+{
+    static uint32_t s_phase_start_ms;
+    static pm_duty_state_t s_state = PM_DUTY_MEASURE;   /* 上电先连续测一轮拿到初值 */
+    static bool s_inited;
+    static bool s_sampled_this_round;
+
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if (!s_inited) {
+        s_inited = true;
+        s_phase_start_ms = now;
+        s_state = PM_DUTY_WARMUP;
+        s_sampled_this_round = false;
+        pm_write_cmd(2, 0, 0, 0);   /* 打开测量 */
+        ESP_LOGI(TAG, "pm25 duty cycle started: warmup %ds -> measure %ds -> sleep %ds",
+                 PM_WARMUP_SEC, PM_MEASURE_SEC - PM_WARMUP_SEC, PM_CYCLE_TOTAL_SEC - PM_MEASURE_SEC);
+    }
+
+    uint16_t elapsed = (uint16_t)((now - s_phase_start_ms) / 1000);
+
+    if (s_state == PM_DUTY_WARMUP) {
+        if (elapsed >= PM_WARMUP_SEC) {
+            s_state = PM_DUTY_MEASURE;
+            elapsed = (uint16_t)((now - s_phase_start_ms) / 1000);
+        }
+    }
+
+    if (s_state == PM_DUTY_MEASURE) {
+        /* 预热结束后每 2s 尝试读一次（传感器状态字变 0x80 才更新） */
+        static uint32_t s_last_try;
+        if (now - s_last_try >= 2000) {
+            s_last_try = now;
+            uint16_t p25, p10;
+            if (daikin_sensors_read_pm(&p25, &p10)) {
+                *pm25 = p25;
+                *pm10 = p10;
+                s_sampled_this_round = true;
+                daikin_pm_sample_ok = 1;
+            }
+        }
+        if (elapsed >= PM_MEASURE_SEC) {
+            /* 本轮结束：关闭测量，风扇停转进入休眠 */
+            pm_write_cmd(1, 0, 0, 0);
+            s_state = PM_DUTY_SLEEP;
+            s_phase_start_ms = now;
+            elapsed = 0;
+            ESP_LOGI(TAG, "pm25 -> SLEEP (last sampled=%d, pm2.5=%u)", s_sampled_this_round, *pm25);
+        }
+    } else if (s_state == PM_DUTY_SLEEP) {
+        if (elapsed >= PM_CYCLE_TOTAL_SEC - PM_MEASURE_SEC) {
+            /* 休眠结束：重新唤醒 */
+            pm_write_cmd(2, 0, 0, 0);
+            s_state = PM_DUTY_WARMUP;
+            s_phase_start_ms = now;
+            s_sampled_this_round = false;
+            elapsed = 0;
+            ESP_LOGI(TAG, "pm25 -> WAKEUP");
+        }
+    }
+
+    uint16_t remain;
+    if (s_state == PM_DUTY_SLEEP) {
+        remain = (PM_CYCLE_TOTAL_SEC - PM_MEASURE_SEC) - elapsed;
+    } else {
+        remain = PM_MEASURE_SEC - elapsed;
+    }
+    if (elapsed_sec) *elapsed_sec = elapsed;
+    if (remain_sec) *remain_sec = remain;
+    return s_state;
+}
+
 /* 向 CM1106 发命令并读 4 字节 ACK（调用前需持有 s_uart_mutex） */
 static int cm1106_cmd_ack(const uint8_t *cmd, size_t len, const uint8_t expect[4])
 {

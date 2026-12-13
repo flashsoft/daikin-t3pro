@@ -96,9 +96,20 @@ struct HistoryWindowView: View {
 
             VStack(spacing: 0) {
                 HStack {
-                    Text("历史趋势")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                    if metric == .pm25, let st = store.pmStatus {
+                        TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                            HStack(spacing: 6) {
+                                Circle().fill(pmStateColor(st.state)).frame(width: 6, height: 6)
+                                Text(pmStatusDetail(st, at: ctx.date))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } else {
+                        Text("历史趋势")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Picker("范围", selection: $rangeHours) {
                         Text("24 小时").tag(24.0)
@@ -138,6 +149,21 @@ struct HistoryWindowView: View {
             .background(Color(nsColor: .controlBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 12))
         }
+    }
+
+    private func pmStateColor(_ s: UInt8) -> Color {
+        switch s { case 2: return .green; case 1: return .orange; default: return .blue }
+    }
+
+    private func pmStatusDetail(_ st: PMWorkStatus, at now: Date) -> String {
+        let el = st.liveElapsed(at: now)
+        let rem = st.liveRemain(at: now)
+        let elStr = String(format: "%02d:%02d", el / 60, el % 60)
+        let remStr = String(format: "%02d:%02d", rem / 60, rem % 60)
+        if st.state == 0 {
+            return "PM2.5 休眠中 · 已休眠 \(elStr) · \(remStr) 后开启"
+        }
+        return "PM2.5 \(st.stateText) · 已开启 \(elStr) · 剩余 \(remStr)"
     }
 
     private func axisTime(_ d: Date) -> String {

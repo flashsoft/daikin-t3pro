@@ -56,6 +56,8 @@
 #include "ota_ble.h"
 #include "version.h"
 
+extern int daikin_pm_sample_ok;
+
 void miot_port_esp32_crypto_init(void);
 
 static const char *TAG = "T3PRO";
@@ -97,6 +99,9 @@ static uint16_t v_pm10 = 0;             /* PM10  µg/m³ */
 static uint8_t  s_health = 0;           /* bit0=TH bit1=CO2 bit2=PM 读取正常 */
 static uint16_t s_local_seq = 0;        /* 本地全量广播序号 */
 static bool     s_bt_ready = false;     /* NimBLE host 已同步 */
+static uint8_t  s_pm_state = 0;         /* PM2.5 工作状态：0=休眠 1=预热 2=测量 */
+static uint16_t s_pm_elapsed = 0;       /* 当前状态已持续秒数 */
+static uint16_t s_pm_remain = 0;        /* 距下次状态切换秒数 */
 
 #define SENSOR_POLL_MS  10000           /* 与原 ESPHome cm1106 update_interval 一致 */
 
@@ -114,10 +119,7 @@ static void sensor_tick(void)
     if (mask & DAIKIN_SENS_CO2) {
         v_co2 = c;
     }
-    s_health = (uint8_t)(mask & 0x03);
-    if (daikin_sensors_read_pm(&v_pm25, &v_pm10)) {
-        s_health |= 0x04;
-    }
+    s_health = (uint8_t)((s_health & 0x04) | (mask & 0x03));
     ESP_LOGI(TAG, "sensor: %.1fC  %u%%  %uppm  PM2.5=%u PM10=%u  health=0x%02x%s",
              (double)v_temp / 10.0, v_hum, v_co2, v_pm25, v_pm10, s_health,
              (mask & DAIKIN_SENS_TH) ? "" : " (th stale)");
@@ -447,9 +449,21 @@ static void adv_start_local(void)
         return;
     }
 
-    /* 清掉米家广播的扫描响应，避免携带 MJWSD07MMC/V2 信标造成混淆 */
+    /* 本地广播的扫描响应包：携带 PM2.5 间歇测量状态（10B，Mac 主动扫描即可收到）
+     * mfr[0..1]=1C DA (标识)  [2]=pm_state(0睡/1预热/2测)  [3..4]=已持续秒数
+     * [5..6]=距下次切换秒数   [7..8]=周期秒数(300)         [9]=PM健康(1正常/0异常) */
+    uint8_t pm_mfr[10];
+    pm_mfr[0] = 0x1C; pm_mfr[1] = 0xDA;
+    pm_mfr[2] = s_pm_state;
+    pm_mfr[3] = (uint8_t)(s_pm_elapsed & 0xFF);  pm_mfr[4] = (uint8_t)(s_pm_elapsed >> 8);
+    pm_mfr[5] = (uint8_t)(s_pm_remain & 0xFF);   pm_mfr[6] = (uint8_t)(s_pm_remain >> 8);
+    pm_mfr[7] = 0x2C; pm_mfr[8] = 0x01;          /* 300s 周期 */
+    pm_mfr[9] = (s_health & 0x04) ? 1 : 0;
+
     struct ble_hs_adv_fields rsp;
     memset(&rsp, 0, sizeof(rsp));
+    rsp.mfg_data = pm_mfr;
+    rsp.mfg_data_len = sizeof(pm_mfr);
     ble_gap_adv_rsp_set_fields(&rsp);
 
     struct ble_gap_adv_params p;
@@ -803,10 +817,28 @@ void app_main(void)
             win_was = win_now;
         }
 
-        /* 每 10s 轮询一次板载传感器（读失败保留旧值） */
+        /* 每 10s 轮询一次温湿度与 CO2（读失败保留旧值） */
         if (t - s_last_sensor >= SENSOR_POLL_MS) {
             s_last_sensor = t;
             sensor_tick();
+        }
+
+        /* 每 1s 推进一次 PM2.5 间歇测量状态机（5 分钟周期：唤醒测 40s，休眠 260s） */
+        {
+            static uint32_t s_last_pm_tick;
+            if (t - s_last_pm_tick >= 1000) {
+                s_last_pm_tick = t;
+                uint16_t p25, p10;
+                s_pm_state = (uint8_t)daikin_sensors_pm_duty_tick(&p25, &p10, &s_pm_elapsed, &s_pm_remain);
+                if (s_pm_state == PM_DUTY_MEASURE) {
+                    /* 采样成功后由 sensors 层更新数值并置健康位 */
+                    if (daikin_pm_sample_ok) {
+                        v_pm25 = p25;
+                        v_pm10 = p10;
+                        s_health |= 0x04;
+                    }
+                }
+            }
         }
 
         if (!gatt_miot_is_connected()) {
