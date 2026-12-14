@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  # 1. ESP32 固件包（大金真机版 + ESP32-S3 模拟版）
+  # 1. ESP32 固件包（大金真机版）
   firmware:
     runs-on: ubuntu-latest
     container: espressif/idf:v5.5.1
@@ -33,20 +33,6 @@ jobs:
           mkdir -p ../../dist
           cp build/t3pro_adv.bin ../../tools/windows_ota/t3pro_adv.bin
           zip -j ../../dist/daikin-t3pro-esp32-firmware.zip \
-            build/t3pro_adv.bin \
-            build/bootloader/bootloader.bin \
-            build/partition_table/partition-table.bin \
-            build/ota_data_initial.bin \
-            build/flash_args
-
-      - name: Build & package ESP32-S3 simulated firmware
-        working-directory: esp32/t3pro_adv
-        run: |
-          . /opt/esp/idf/export.sh
-          rm -f sdkconfig
-          idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.sim" set-target esp32s3
-          idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.sim" build
-          zip -j ../../dist/daikin-t3pro-esp32s3-sim-firmware.zip \
             build/t3pro_adv.bin \
             build/bootloader/bootloader.bin \
             build/partition_table/partition-table.bin \
