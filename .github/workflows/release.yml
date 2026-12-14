@@ -1,0 +1,168 @@
+name: Build & Release All
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*', 'fw-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  # 1. ESP32 固件包（大金真机版 + ESP32-S3 模拟版）
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trust workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build Daikin ESP32 firmware
+        working-directory: esp32/t3pro_adv
+        run: |
+          . /opt/esp/idf/export.sh
+          idf.py set-target esp32
+          idf.py build
+
+      - name: Package Daikin ESP32 firmware
+        working-directory: esp32/t3pro_adv
+        run: |
+          mkdir -p ../../dist
+          cp build/t3pro_adv.bin ../../tools/windows_ota/t3pro_adv.bin
+          zip -j ../../dist/daikin-t3pro-esp32-firmware.zip \
+            build/t3pro_adv.bin \
+            build/bootloader/bootloader.bin \
+            build/partition_table/partition-table.bin \
+            build/ota_data_initial.bin \
+            build/flash_args
+
+      - name: Build & package ESP32-S3 simulated firmware
+        working-directory: esp32/t3pro_adv
+        run: |
+          . /opt/esp/idf/export.sh
+          rm -f sdkconfig
+          idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.sim" set-target esp32s3
+          idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.sim" build
+          zip -j ../../dist/daikin-t3pro-esp32s3-sim-firmware.zip \
+            build/t3pro_adv.bin \
+            build/bootloader/bootloader.bin \
+            build/partition_table/partition-table.bin \
+            build/ota_data_initial.bin \
+            build/flash_args
+
+      - name: Upload firmware packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-packages
+          path: dist/*.zip
+
+  # 2. 各平台原厂免拆机一键刷机工具（Windows / macOS / Linux）
+  ota-tools:
+    needs: firmware
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            pkg: DaikinT3Pro-OTA-Windows.zip
+          - os: macos-latest
+            pkg: DaikinT3Pro-OTA-macOS.zip
+          - os: ubuntu-latest
+            pkg: DaikinT3Pro-OTA-Linux.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download built firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: firmware-packages
+          path: dist
+
+      - name: Extract latest firmware into tool directory
+        shell: bash
+        run: unzip -o dist/daikin-t3pro-esp32-firmware.zip t3pro_adv.bin -d tools/windows_ota/
+
+      - name: Install Tk dev on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tk-dev
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyInstaller
+        run: python -m pip install -U pyinstaller
+
+      - name: Build single-file OTA tool
+        working-directory: tools/windows_ota
+        shell: bash
+        run: |
+          SEP=$([ "$RUNNER_OS" == "Windows" ] && echo ";" || echo ":")
+          pyinstaller --noconfirm --clean --onefile --windowed \
+            --name DaikinT3Pro-OTA \
+            --add-data "t3pro_adv.bin${SEP}." \
+            stock_ota_gui.py
+          mkdir -p ../../release/${{ matrix.pkg }}
+          cp -r dist/* ../../release/${{ matrix.pkg }}/
+          cp t3pro_adv.bin ../../release/${{ matrix.pkg }}/
+          cp README.md ../../release/${{ matrix.pkg }}/
+
+      - name: Archive package
+        working-directory: release
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            7z a ${{ matrix.pkg }} ${{ matrix.name }}/*
+          else
+            zip -r ${{ matrix.pkg }} ${{ matrix.name }}
+          fi
+
+      - name: Upload OTA tool package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.pkg }}
+          path: release/${{ matrix.pkg }}
+
+  # 3. Mac 托盘程序（AirTray.app）
+  mac-app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and package AirTray.app
+        working-directory: macos/AirTray
+        run: |
+          swift build -c release
+          mkdir -p dist/AirTray.app/Contents/MacOS ../../dist
+          cp .build/release/AirTray dist/AirTray.app/Contents/MacOS/AirTray
+          cp Info.plist dist/AirTray.app/Contents/Info.plist
+          codesign --force --deep --sign - dist/AirTray.app
+          ditto -c -k --sequesterRsrc --keepParent dist/AirTray.app ../../dist/AirTray-macOS.zip
+
+      - name: Upload AirTray package
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirTray-macOS.zip
+          path: dist/AirTray-macOS.zip
+
+  # 打 tag 时自动发布全部产物到 GitHub Release
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [firmware, ota-tools, mac-app]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/**/*.zip

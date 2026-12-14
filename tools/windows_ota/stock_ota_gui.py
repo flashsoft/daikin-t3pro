@@ -187,9 +187,13 @@ class App(tk.Tk):
         self.txt.pack(fill="both", expand=True, padx=12, pady=(0, 12))
 
     def _auto_load_default(self):
-        default = app_dir() / "t3pro_adv.bin"
-        if default.exists():
-            self.load_firmware(default)
+        # 优先使用可执行文件同目录的外置固件（便于用户替换），否则使用打包内置固件
+        external = app_dir() / "t3pro_adv.bin"
+        bundled = Path(getattr(sys, "_MEIPASS", app_dir())) / "t3pro_adv.bin"
+        for candidate in (external, bundled):
+            if candidate.exists():
+                self.load_firmware(candidate)
+                break
 
     def load_firmware(self, path: Path):
         try:
