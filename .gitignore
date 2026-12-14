@@ -9,6 +9,8 @@ managed_components/
 .build/
 .swiftpm/
 macos/AirTray/build/
+tools/windows_ota/build/
+tools/windows_ota/dist/
 *.xcodeproj/
 xcuserdata/
 

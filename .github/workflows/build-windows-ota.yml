@@ -1,0 +1,46 @@
+name: Build Windows OTA Tool
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/windows_ota/**'
+      - '.github/workflows/build-windows-ota.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyInstaller
+        run: python -m pip install -U pyinstaller
+
+      - name: Build single-file EXE
+        working-directory: tools/windows_ota
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name DaikinT3Pro-OTA --add-data "t3pro_adv.bin;." stock_ota_gui.py
+          Copy-Item t3pro_adv.bin dist\t3pro_adv.bin
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DaikinT3Pro-OTA-Windows
+          path: |
+            tools/windows_ota/dist/DaikinT3Pro-OTA.exe
+            tools/windows_ota/dist/t3pro_adv.bin
+
+      - name: Upload to GitHub Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            tools/windows_ota/dist/DaikinT3Pro-OTA.exe
+            tools/windows_ota/dist/t3pro_adv.bin
