@@ -18,6 +18,7 @@
 #include "esp_timer.h"
 
 static const char *TAG = "SIM_SENS";
+int daikin_pm_sample_ok = 1;   /* 模拟数据始终有效 */
 
 static float s_phase;       /* 慢漂相位（rad） */
 static float s_co2_phase;   /* CO2 相位（rad），与温湿度错开 */
@@ -85,5 +86,5 @@ pm_duty_state_t daikin_sensors_pm_duty_tick(uint16_t *pm25, uint16_t *pm10,
     int ok = daikin_sensors_read_pm(pm25, pm10);
     if (elapsed_sec) *elapsed_sec = 12;
     if (remain_sec) *remain_sec = 248;
-    return ok ? PM_DUTY_SLEEP : PM_DUTY_MEASURE;
+    return PM_DUTY_MEASURE;
 }
