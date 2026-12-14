@@ -68,13 +68,18 @@ jobs:
           name: firmware-packages
           path: dist
 
-      - name: Install Tk dev on Linux
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y tk-dev
-
-      - uses: actions/setup-python@v5
+      - name: Setup Python (Windows / macOS)
+        if: runner.os != 'Linux'
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Setup Python with Tkinter (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y python3 python3-venv python3-tk
+          python3 -m venv ~/ota-venv
+          echo "$HOME/ota-venv/bin" >> "$GITHUB_PATH"
 
       - name: Extract latest firmware into tool directory
         shell: bash
