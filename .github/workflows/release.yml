@@ -79,22 +79,28 @@ jobs:
       - name: Install PyInstaller
         run: python -m pip install -U pyinstaller
 
-      - name: Build single-file OTA tool
+      - name: Build Linux single-file OTA tool (zipapp)
+        if: runner.os == 'Linux'
+        working-directory: tools/windows_ota
+        shell: bash
+        run: |
+          mkdir -p ../../release/${{ matrix.name }} linux_app
+          cp ota_core.py stock_ota_cli.py t3pro_adv.bin linux_app/
+          printf 'from stock_ota_cli import main\nmain()\n' > linux_app/__main__.py
+          python -m zipapp linux_app -p "/usr/bin/env python3" -o ../../release/${{ matrix.name }}/DaikinT3Pro-OTA-Linux
+          chmod +x ../../release/${{ matrix.name }}/DaikinT3Pro-OTA-Linux
+          rm -rf linux_app
+
+      - name: Build Windows/macOS GUI OTA tool (PyInstaller)
+        if: runner.os != 'Linux'
         working-directory: tools/windows_ota
         shell: bash
         run: |
           SEP=$([ "$RUNNER_OS" == "Windows" ] && echo ";" || echo ":")
-          if [ "$RUNNER_OS" == "Linux" ]; then
-            pyinstaller --noconfirm --clean --onefile \
-              --name DaikinT3Pro-OTA \
-              --add-data "t3pro_adv.bin${SEP}." \
-              stock_ota_cli.py
-          else
-            pyinstaller --noconfirm --clean --onefile --windowed \
-              --name DaikinT3Pro-OTA \
-              --add-data "t3pro_adv.bin${SEP}." \
-              stock_ota_gui.py
-          fi
+          pyinstaller --noconfirm --clean --onefile --windowed \
+            --name DaikinT3Pro-OTA \
+            --add-data "t3pro_adv.bin${SEP}." \
+            stock_ota_gui.py
           mkdir -p ../../release/${{ matrix.name }}
           cp -r dist/* ../../release/${{ matrix.name }}/
           cp t3pro_adv.bin ../../release/${{ matrix.name }}/
