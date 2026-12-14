@@ -84,7 +84,7 @@ jobs:
 
       - name: Extract latest firmware into tool directory
         shell: bash
-        run: unzip -o dist/daikin-t3pro-esp32-firmware.zip t3pro_adv.bin -d tools/windows_ota/
+        run: tar -xf dist/daikin-t3pro-esp32-firmware.zip -C tools/windows_ota/ t3pro_adv.bin
 
       - name: Install Tk dev on Linux
         if: runner.os == 'Linux'
