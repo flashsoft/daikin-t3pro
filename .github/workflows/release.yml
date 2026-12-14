@@ -111,7 +111,8 @@ jobs:
           cp t3pro_adv.bin ../../release/${{ matrix.name }}/
           cp README.md ../../release/${{ matrix.name }}/
           cd ../..
-          python -c "import shutil; shutil.make_archive('release/${{ matrix.pkg[:-4] }}', 'zip', 'release', '${{ matrix.name }}')"
+          PKG_BASE="${{ matrix.pkg }}"
+          python -c "import shutil; shutil.make_archive('release/${PKG_BASE%.zip}', 'zip', 'release', '${{ matrix.name }}')"
 
       - name: Upload OTA tool package
         uses: actions/upload-artifact@v4
