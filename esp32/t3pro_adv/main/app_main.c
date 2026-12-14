@@ -31,6 +31,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_ota_ops.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -413,7 +414,16 @@ static void adv_start_local(void)
     int16_t t10 = v_temp;
     uint16_t h10 = (uint16_t)v_hum * 10;
     uint16_t hcho = 0xFFFF;
-    uint8_t st = (uint8_t)((s_auth.bound ? 0x01 : 0) | (gatt_miot_is_connected() ? 0x02 : 0));
+    /* state: bit0=bound, bit1=connected, bit2=ota_ready(存在备用OTA分区), bit3~4=运行槽位(0=factory,1=ota_0,2=ota_1) */
+    const esp_partition_t *run_part = esp_ota_get_running_partition();
+    const esp_partition_t *next_part = esp_ota_get_next_update_partition(NULL);
+    uint8_t slot = 0;
+    if (run_part) {
+        if (run_part->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_MIN) slot = 1;
+        else if (run_part->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_MIN + 1) slot = 2;
+    }
+    uint8_t st = (uint8_t)((s_auth.bound ? 0x01 : 0) | (gatt_miot_is_connected() ? 0x02 : 0)
+                           | (next_part ? 0x04 : 0) | (slot << 3));
     uint16_t seq = ++s_local_seq;
 
     pld[0] = 0xD1; pld[1] = 0x01;

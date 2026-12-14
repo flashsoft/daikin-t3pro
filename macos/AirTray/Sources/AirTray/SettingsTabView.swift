@@ -124,6 +124,11 @@ struct SettingsTabView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("固件升级").foregroundStyle(.secondary)
+                        if let r = store.latest, r.fwVersion != nil {
+                            Text(r.otaReady ? "蓝牙 OTA 可用 · \(r.bootSlotName)" : "当前分区表不支持蓝牙 OTA")
+                                .font(.system(size: 11))
+                                .foregroundStyle(r.otaReady ? .green : .orange)
+                        }
                         Spacer()
                         if let msg = ota.statusText, !ota.inProgress {
                             Text(shortOTAStatus(msg))
@@ -135,7 +140,7 @@ struct SettingsTabView: View {
                             Button("取消") { ota.cancel() }
                         } else {
                             Button("选择固件 (.bin)…") { pickFirmware() }
-                                .disabled(busy || store.latest == nil)
+                                .disabled(busy || store.latest == nil || store.latest?.otaReady == false)
                         }
                     }
                     if ota.inProgress {

@@ -27,7 +27,7 @@ AD Structure 总长 30 字节（含 `0xDA1C` 16-bit UUID 列表与 Service Data�
 | 12 | 2 | hcho_x100 | `uint16`，甲醛 ×100（0.01 mg/m³），`0xFFFF` 表示无模块 |
 | 14 | 1 | battery | `uint8`，电量百分比（0~100） |
 | 15 | 1 | health | 传感器健康位掩码：`bit0`=TH，`bit1`=CO₂，`bit2`=PM，`bit3`=HCHO |
-| 16 | 1 | state | 设备状态：`bit0`=米家已绑定，`bit1`=GATT 连接中 |
+| 16 | 1 | state | 设备状态：`bit0`=米家已绑定，`bit1`=GATT 连接中，`bit2`=蓝牙 OTA 可用（存在备用 OTA 分区），`bit3~4`=当前运行槽位（`0`=factory/其他，`1`=`ota_0`，`2`=`ota_1`，v1.1.7 起） |
 | 17 | 2 | seq | `uint16`，广播序号（客户端去重；设备重启后归零） |
 | 19 | 1 | fw_major | 固件主版本号（v1.1.1 起上报） |
 | 20 | 1 | fw_minor | 固件次版本号 |

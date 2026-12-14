@@ -5,9 +5,9 @@
 #ifndef T3PRO_VERSION_H
 #define T3PRO_VERSION_H
 
-#define T3PRO_FW_VERSION_STR   "1.1.6"
+#define T3PRO_FW_VERSION_STR   "1.1.7"
 #define T3PRO_FW_VER_MAJOR     1
 #define T3PRO_FW_VER_MINOR     1
-#define T3PRO_FW_VER_PATCH     6
+#define T3PRO_FW_VER_PATCH     7
 
 #endif /* T3PRO_VERSION_H */

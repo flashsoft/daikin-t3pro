@@ -34,7 +34,12 @@
 cd esp32/t3pro_adv
 idf.py set-target esp32 && idf.py build
 
-# 2. 首次刷机（仅这一次需要接线：接 UART0，短接 IO0 上电进入下载模式）
+# 2. 首次刷机（二选一，均免拆机）
+# 方式 A（推荐，原厂固件直接刷）：用取卡针按背面 RESET「按住 3 秒 → 松 0.5 秒，连续 3 次」开启 daikin! 热点并连接（密码 12345678），执行：
+python3 ../../tools/daikin_stock_ota.py --probe-versions SV.02.00.01.10 SV.02.00.01.35   # 无损探测可接受标签
+python3 ../../tools/daikin_stock_ota.py build/t3pro_adv.bin --sha256 <镜像SHA256> --version <探测到的标签>
+
+# 方式 B（串口刷机）：接 UART0，短接 IO0 上电进入下载模式
 idf.py -p PORT -b 115200 flash
 
 # 3. 安装 Mac 菜单栏应用（macOS 14+，自动签名并装入 /Applications）
@@ -42,7 +47,7 @@ cd ../macos/AirTray
 ./build_app.sh --install
 ```
 
-此后修改固件只需 `idf.py build`，在 Mac App 里选择 `build/t3pro_adv.bin` 即可**蓝牙无线升级**。
+此后修改固件只需 `idf.py build`，在 Mac App 里选择 `build/t3pro_adv.bin` 即可**蓝牙无线升级**（设置页会实时显示 `蓝牙 OTA 可用 · ota_0/ota_1` 状态）。
 在 ESP32-S3 开发板上跑模拟数据：编译时叠加 `-DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.sim"` 并 `set-target esp32s3`。
 
 ## 目录与文档

@@ -20,7 +20,13 @@ struct AirReading: Identifiable {
     let battery: Int       // %
     let health: UInt8      // bit0 TH, bit1 CO2, bit2 PM, bit3 HCHO
     let bound: Bool
-    let fwVersion: String? // 固件版本，如 "1.1.1"
+    let fwVersion: String? // 固件版本，如 "1.1.7"
+    let otaReady: Bool     // 是否存在可用备用 OTA 分区（v1.1.7 起上报）
+    let bootSlot: Int      // 0=其他/factory, 1=ota_0, 2=ota_1
+
+    var bootSlotName: String {
+        switch bootSlot { case 1: return "ota_0"; case 2: return "ota_1"; default: return "factory" }
+    }
 }
 
 struct PMWorkStatus {
@@ -303,7 +309,9 @@ final class SensorStore: NSObject, ObservableObject, CBCentralManagerDelegate, C
             battery: Int(b[14]),
             health: b[15],
             bound: (b[16] & 0x01) != 0,
-            fwVersion: b.count >= 22 ? "\(b[19]).\(b[20]).\(b[21])" : nil
+            fwVersion: b.count >= 22 ? "\(b[19]).\(b[20]).\(b[21])" : nil,
+            otaReady: b.count >= 22 && (b[16] & 0x04) != 0,
+            bootSlot: b.count >= 22 ? Int((b[16] >> 3) & 0x03) : 0
         )
         devices[id]?.latest = reading
         devices[id]?.lastUpdate = now
@@ -484,7 +492,8 @@ final class SensorStore: NSObject, ObservableObject, CBCentralManagerDelegate, C
                 if let id = targetDeviceID, let r = devices[id]?.latest {
                     devices[id]?.latest = AirReading(date: r.date, seq: r.seq, temp: r.temp, hum: r.hum,
                                                      co2: r.co2, pm25: r.pm25, pm10: r.pm10, hcho: r.hcho,
-                                                     battery: r.battery, health: r.health, bound: false, fwVersion: r.fwVersion)
+                                                     battery: r.battery, health: r.health, bound: false, fwVersion: r.fwVersion,
+                                                     otaReady: r.otaReady, bootSlot: r.bootSlot)
                     devices[id]?.lastSeq = nil
                 }
                 finishCalibration(message: "绑定已清除，重启中")
@@ -532,7 +541,7 @@ final class SensorStore: NSObject, ObservableObject, CBCentralManagerDelegate, C
             return AirReading(date: date, seq: 0,
                               temp: d["temp"] as? Double ?? 0, hum: d["hum"] as? Double ?? 0,
                               co2: d["co2"] as? Int ?? 0, pm25: d["pm25"] as? Int ?? 0, pm10: d["pm10"] as? Int ?? 0,
-                              hcho: nil, battery: 90, health: 7, bound: true, fwVersion: nil)
+                              hcho: nil, battery: 90, health: 7, bound: true, fwVersion: nil, otaReady: false, bootSlot: 0)
         }
     }
 
