@@ -34,8 +34,9 @@
 cd esp32/t3pro_adv
 idf.py set-target esp32 && idf.py build
 
-# 2. 首次刷机（二选一，均免拆机）
-# 方式 A（推荐，原厂固件直接刷）：用取卡针按背面 RESET「按住 3 秒 → 松 0.5 秒，连续 3 次」开启 daikin! 热点并连接（密码 12345678），执行：
+# 2. 首次刷机（均免拆机）
+# 方式 A-Windows（一键刷机包）：连接 daikin! 热点后双击运行 tools/windows_ota/一键刷机.bat（仅需 Python 3，详见 tools/windows_ota/README.md）
+# 方式 A-macOS/Linux：用取卡针按背面 RESET「按住 3 秒 → 松 0.5 秒，连续 3 次」开启 daikin! 热点并连接（密码 12345678），执行：
 python3 ../../tools/daikin_stock_ota.py --probe-versions SV.02.00.01.10 SV.02.00.01.35   # 无损探测可接受标签
 python3 ../../tools/daikin_stock_ota.py build/t3pro_adv.bin --sha256 <镜像SHA256> --version <探测到的标签>
 
