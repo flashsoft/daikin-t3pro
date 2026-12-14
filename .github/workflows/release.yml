@@ -113,13 +113,14 @@ jobs:
         shell: bash
         run: |
           PKG_BASE="${{ matrix.pkg }}"
-          python -c "import shutil; shutil.make_archive('${PKG_BASE%.zip}', 'zip', 'release', '${{ matrix.name }}')"
+          python -c "import shutil; shutil.make_archive('release/${PKG_BASE%.zip}', 'zip', 'release', '${{ matrix.name }}')"
 
       - name: Upload OTA tool package
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.pkg }}
           path: release/${{ matrix.pkg }}
+          if-no-files-found: error
 
   # 3. Mac 托盘程序（AirTray.app）
   mac-app:
