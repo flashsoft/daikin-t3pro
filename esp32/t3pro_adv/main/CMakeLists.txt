@@ -11,6 +11,9 @@ idf_component_register(
     SRCS "app_main.c"
          "gatt_miot.c"
          "ota_ble.c"
+         "history_log.c"
+         "history_store.c"
+         "history_ble.c"
          ${SENSOR_SRC}
          "${SDK_DIR}/src/miot_beacon.c"
          "${SDK_DIR}/src/miot_crypto.c"
@@ -22,7 +25,7 @@ idf_component_register(
          "${SDK_DIR}/src/miot_profiles.c"
          "${SDK_DIR}/port/esp32/miot_port_esp32.c"
     INCLUDE_DIRS "." "${SDK_DIR}/include"
-    PRIV_REQUIRES bt nvs_flash mbedtls esp_driver_gpio esp_driver_i2c esp_driver_uart app_update
+    PRIV_REQUIRES bt nvs_flash mbedtls esp_driver_gpio esp_driver_i2c esp_driver_uart app_update esp_partition esp_timer spi_flash bootloader_support
 )
 
 # IDF v6.0 (mbedTLS 4.x)：CCM/ECP/ECDH 的 legacy 函数声明被包在

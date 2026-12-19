@@ -83,8 +83,20 @@ int daikin_sensors_calibrate_co2(uint16_t ppm)
 pm_duty_state_t daikin_sensors_pm_duty_tick(uint16_t *pm25, uint16_t *pm10,
                                             uint16_t *elapsed_sec, uint16_t *remain_sec)
 {
-    int ok = daikin_sensors_read_pm(pm25, pm10);
-    if (elapsed_sec) *elapsed_sec = 12;
-    if (remain_sec) *remain_sec = 248;
-    return PM_DUTY_MEASURE;
+    static pm_schedule_t s_sched;
+    static uint32_t s_last_try_ms;
+    pm_duty_state_t state;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    uint32_t ev = pm_schedule_tick(&s_sched, now, &state, elapsed_sec, remain_sec);
+    if (ev & PM_SCHEDULE_EVENT_START) {
+        daikin_pm_sample_ok = 0;
+    }
+    if (state == PM_DUTY_MEASURE && (now - s_last_try_ms >= 2000)) {
+        s_last_try_ms = now;
+        if (daikin_sensors_read_pm(pm25, pm10)) {
+            s_sched.sampled_this_round = true;
+            daikin_pm_sample_ok = 1;
+        }
+    }
+    return state;
 }

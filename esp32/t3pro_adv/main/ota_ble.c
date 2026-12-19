@@ -16,6 +16,7 @@
  *   status: 0=成功, 1=状态错误, 2=序号错误(需重传), 3=写Flash失败, 4=镜像校验失败
  */
 #include "ota_ble.h"
+#include "history_ble.h"
 
 #include <string.h>
 #include "esp_log.h"
@@ -107,6 +108,13 @@ int ota_ble_on_write(uint16_t conn_handle, const uint8_t *d, size_t len)
     switch (cmd) {
     case 0x01: {  /* BEGIN */
         if (len < 9) return -1;
+        if (history_ble_is_active()) {
+            /* 历史同步占用唯一连接期间拒绝开始 OTA，避免两个状态机互相打断 */
+            ota_reply(0x01, 0, 1);
+            return 0;
+        }
+        /* 同一连接在历史同步结束 2s 内直接开始 OTA 时，取消历史模块的安全断连定时器 */
+        history_ble_cancel_deferred_disconnect();
         ota_abort_internal();
         uint32_t total;
         memcpy(&total, d + 1, 4);

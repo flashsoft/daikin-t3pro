@@ -16,6 +16,8 @@
 #include "host/util/util.h"
 #include "sensors.h"
 #include "ota_ble.h"
+#include "history_store.h"
+#include "history_ble.h"
 
 /* 清除米家绑定身份 / 触发配对唤醒窗口（在 app_main.c 实现） */
 extern void t3pro_factory_unbind(void);
@@ -142,8 +144,10 @@ static const struct ble_gatt_chr_def s_chrs[] = {
 static const ble_uuid16_t s_local_svc_uuid = BLE_UUID16_INIT(0xDA1C);
 static const ble_uuid16_t s_local_cal_uuid = BLE_UUID16_INIT(0xDA1D);
 static const ble_uuid16_t s_local_ota_uuid = BLE_UUID16_INIT(0xDA1F);
+static const ble_uuid16_t s_local_hist_uuid = BLE_UUID16_INIT(0xDA20);
 static uint16_t s_hcal;
 static uint16_t s_hota;
+static uint16_t s_hhist;
 static esp_timer_handle_t s_disc_timer;
 
 static void deferred_disconnect(void *arg)
@@ -241,6 +245,24 @@ static int local_ota_access(uint16_t conn_handle, uint16_t attr_handle,
     return ota_ble_on_write(conn_handle, buf, got) == 0 ? 0 : BLE_ATT_ERR_UNLIKELY;
 }
 
+/* 校时与历史同步通道 0xDA20：与 0xDA1D 的 500ms 自动断开隔离，支持多窗口传输 */
+static int local_hist_access(uint16_t conn_handle, uint16_t attr_handle,
+                             struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        const uint8_t reply[2] = { 0xA5, history_store_available() ? 1 : 0 };
+        return os_mbuf_append(ctxt->om, reply, sizeof(reply)) == 0 ? 0 : BLE_ATT_ERR_UNLIKELY;
+    }
+    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return 0;
+    uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+    if (len < 1 || len > 32) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    uint8_t buf[32];
+    uint16_t got = 0;
+    if (ble_hs_mbuf_to_flat(ctxt->om, buf, sizeof(buf), &got) != 0) return BLE_ATT_ERR_UNLIKELY;
+    return history_ble_on_write(conn_handle, buf, got) == 0 ? 0 : BLE_ATT_ERR_UNLIKELY;
+}
+
 static const struct ble_gatt_chr_def s_local_chrs[] = {
     {
         .uuid = &s_local_cal_uuid.u,
@@ -254,6 +276,13 @@ static const struct ble_gatt_chr_def s_local_chrs[] = {
         .access_cb = local_ota_access,
         .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_NOTIFY,
         .val_handle = &s_hota,
+    },
+    {
+        .uuid = &s_local_hist_uuid.u,
+        .access_cb = local_hist_access,
+        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP |
+                 BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+        .val_handle = &s_hhist,
     },
     { 0 },
 };
@@ -313,8 +342,8 @@ void gatt_miot_dump_handles(void)
 {
     /* value handle；CCCD 一般紧跟其后（+1/+2 视是否多个描述符而定）。
      * App 的 SUBSCRIBE 事件里给的是 CCCD handle，对照这里就能知道它订的是哪条通道。 */
-    ESP_LOGI(TAG, "handles: 0010=%u 0019=%u 001A=%u 001B=%u  cal=%u ota=%u",
-             s_h10, s_h19, s_h1a, s_h1b, s_hcal, s_hota);
+    ESP_LOGI(TAG, "handles: 0010=%u 0019=%u 001A=%u 001B=%u  cal=%u ota=%u hist=%u",
+             s_h10, s_h19, s_h1a, s_h1b, s_hcal, s_hota, s_hhist);
 }
 
 void gatt_miot_on_mtu(uint16_t mtu)
@@ -386,4 +415,9 @@ int gatt_miot_notify_auth_0019(void *user, const uint8_t *d, size_t len)
 int gatt_miot_notify_ota(const uint8_t *d, size_t len)
 {
     return notify_chr(s_hota, d, len);
+}
+
+int gatt_miot_notify_history(const uint8_t *d, size_t len)
+{
+    return notify_chr(s_hhist, d, len);
 }

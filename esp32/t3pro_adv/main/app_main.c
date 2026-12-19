@@ -55,6 +55,8 @@
 #include "gatt_miot.h"
 #include "sensors.h"
 #include "ota_ble.h"
+#include "history_store.h"
+#include "history_ble.h"
 #include "version.h"
 
 extern int daikin_pm_sample_ok;
@@ -401,7 +403,7 @@ static void adv_refresh(void)
  *   [6..7]  co2_ppm  (u16)         [8..9] pm25    (u16, µg/m³)
  *   [10..11] pm10    (u16)         [12..13] hcho_x100 (0.01mg/m³, 0xFFFF=无)
  *   [14] batt (%)  [15] health(bit0 TH,1 CO2,2 PM,3 HCHO)
- *   [16] state(bit0 bound,1 connected)  [17..18] seq (u16)
+ *   [16] state(bit0 bound,1 connected,2 ota_ready,3~4 slot,5 history_ready)  [17..18] seq (u16)
  *   [19] fw_major  [20] fw_minor  [21] fw_patch   （v1.1.0 起上报固件版本）
  */
 #define LOCAL_ADV_UUID  0xDA1C
@@ -414,7 +416,8 @@ static void adv_start_local(void)
     int16_t t10 = v_temp;
     uint16_t h10 = (uint16_t)v_hum * 10;
     uint16_t hcho = 0xFFFF;
-    /* state: bit0=bound, bit1=connected, bit2=ota_ready(存在备用OTA分区), bit3~4=运行槽位(0=factory,1=ota_0,2=ota_1) */
+    /* state: bit0=bound, bit1=connected, bit2=ota_ready(存在备用OTA分区), bit3~4=运行槽位(0=factory,1=ota_0,2=ota_1)
+     *        bit5=history_ready(存在 history 分区，支持 0xDA20 校时与历史同步，v1.1.8 起) */
     const esp_partition_t *run_part = esp_ota_get_running_partition();
     const esp_partition_t *next_part = esp_ota_get_next_update_partition(NULL);
     uint8_t slot = 0;
@@ -423,7 +426,8 @@ static void adv_start_local(void)
         else if (run_part->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_MIN + 1) slot = 2;
     }
     uint8_t st = (uint8_t)((s_auth.bound ? 0x01 : 0) | (gatt_miot_is_connected() ? 0x02 : 0)
-                           | (next_part ? 0x04 : 0) | (slot << 3));
+                           | (next_part ? 0x04 : 0) | (slot << 3)
+                           | (history_store_available() ? 0x20 : 0));
     uint16_t seq = ++s_local_seq;
 
     pld[0] = 0xD1; pld[1] = 0x01;
@@ -459,16 +463,15 @@ static void adv_start_local(void)
         return;
     }
 
-    /* 本地广播的扫描响应包：携带 PM2.5 间歇测量状态（10B，Mac 主动扫描即可收到）
-     * mfr[0..1]=1C DA (标识)  [2]=pm_state(0睡/1预热/2测)  [3..4]=已持续秒数
-     * [5..6]=距下次切换秒数   [7..8]=周期秒数(300)         [9]=PM健康(1正常/0异常) */
-    uint8_t pm_mfr[10];
-    pm_mfr[0] = 0x1C; pm_mfr[1] = 0xDA;
-    pm_mfr[2] = s_pm_state;
-    pm_mfr[3] = (uint8_t)(s_pm_elapsed & 0xFF);  pm_mfr[4] = (uint8_t)(s_pm_elapsed >> 8);
-    pm_mfr[5] = (uint8_t)(s_pm_remain & 0xFF);   pm_mfr[6] = (uint8_t)(s_pm_remain >> 8);
-    pm_mfr[7] = 0x2C; pm_mfr[8] = 0x01;          /* 300s 周期 */
-    pm_mfr[9] = (s_health & 0x04) ? 1 : 0;
+    /* 本地广播的扫描响应包：携带 PM2.5 间歇测量状态（14B，前 10B 兼容旧版）。
+     * [9].bit1 显式区分时间基准：已校时为 Unix 秒，未校时为开机秒数；
+     * 供 Mac 识别 CoreBluetooth 重复投递的旧扫描响应，并在已校时时按真实采样时刻校正倒计时。 */
+    bool ts_is_epoch = history_store_time_synced();
+    uint32_t sample_ts = ts_is_epoch ? history_store_epoch_now()
+                                     : (uint32_t)(esp_timer_get_time() / 1000000LL);
+    uint8_t pm_mfr[PM_SCAN_RSP_LEN];
+    pm_scan_response_pack(pm_mfr, (pm_duty_state_t)s_pm_state, s_pm_elapsed, s_pm_remain,
+                          (s_health & 0x04) != 0, sample_ts, ts_is_epoch);
 
     struct ble_hs_adv_fields rsp;
     memset(&rsp, 0, sizeof(rsp));
@@ -506,6 +509,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         gatt_miot_on_disconnect();
         ota_ble_on_disconnect();
+        history_ble_on_disconnect();
         miot_auth_on_disconnect(&s_auth);
         miot_device_session_reset(&s_dev);
         s_logged_in = 0;
@@ -654,6 +658,12 @@ void app_main(void)
         nvs_flash_erase();
         nvs_flash_init();
     }
+    /* 独立 history 分区（0x320000，896KiB）。老分区表无此分区时安全降级，仅关闭历史同步。 */
+    if (history_store_init()) {
+        ESP_LOGI(TAG, "history store ready (10min records aligned with PM cycle)");
+    } else {
+        ESP_LOGW(TAG, "history partition unavailable -> history sync disabled");
+    }
 
     /* 状态与空气质量指示灯（高电平点亮）：
      *   GPIO26 = 主板内部灯，GPIO25 = 面板系统灯
@@ -752,6 +762,7 @@ void app_main(void)
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_svc_gap_device_name_set(T3PRO_NAME);
+    history_ble_init();
     gatt_miot_register_svcs();
     gatt_miot_bind(&s_auth, &s_dev);
     ble_att_set_preferred_mtu(247);
@@ -833,21 +844,33 @@ void app_main(void)
             sensor_tick();
         }
 
-        /* 每 1s 推进一次 PM2.5 间歇测量状态机（5 分钟周期：唤醒测 40s，休眠 260s） */
+        /* 每 1s 推进一次 PM2.5 间歇测量状态机（10 分钟周期：唤醒测 40s，休眠 560s）。
+         * 测量结束（MEASURE -> SLEEP）时同步刷新温湿度/CO2 并写入一条历史记录。 */
         {
             static uint32_t s_last_pm_tick;
+            static pm_duty_state_t s_prev_pm = PM_DUTY_WARMUP;
             if (t - s_last_pm_tick >= 1000) {
                 s_last_pm_tick = t;
-                uint16_t p25, p10;
+                uint16_t p25 = v_pm25, p10 = v_pm10;
                 s_pm_state = (uint8_t)daikin_sensors_pm_duty_tick(&p25, &p10, &s_pm_elapsed, &s_pm_remain);
-                if (s_pm_state == PM_DUTY_MEASURE) {
-                    /* 采样成功后由 sensors 层更新数值并置健康位 */
-                    if (daikin_pm_sample_ok) {
-                        v_pm25 = p25;
-                        v_pm10 = p10;
-                        s_health |= 0x04;
-                    }
+                if (s_pm_state == PM_DUTY_MEASURE && daikin_pm_sample_ok) {
+                    v_pm25 = p25;
+                    v_pm10 = p10;
+                    s_health |= 0x04;
                 }
+                if (s_prev_pm == PM_DUTY_MEASURE && s_pm_state == PM_DUTY_SLEEP) {
+                    bool pm_ok = daikin_pm_sample_ok != 0;
+                    if (!pm_ok) s_health &= (uint8_t)~0x04;
+                    sensor_tick();
+                    uint8_t flags = (uint8_t)((pm_ok ? HISTORY_FLAG_PM_VALID : 0)
+                                              | ((s_health & 0x01) ? HISTORY_FLAG_TH_VALID : 0)
+                                              | ((s_health & 0x02) ? HISTORY_FLAG_CO2_VALID : 0));
+                    history_store_record(v_temp, (uint16_t)v_hum * 10u, v_co2,
+                                         pm_ok ? v_pm25 : 0xFFFFu,
+                                         pm_ok ? v_pm10 : 0xFFFFu,
+                                         flags, s_health);
+                }
+                s_prev_pm = (pm_duty_state_t)s_pm_state;
             }
         }
 
