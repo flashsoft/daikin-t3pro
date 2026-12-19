@@ -4,6 +4,7 @@ import Combine
 struct ContentView: View {
     @EnvironmentObject var store: SensorStore
     @EnvironmentObject var ota: OTAManager
+    @EnvironmentObject var historySync: HistorySyncManager
     @State private var tick = Date()
 
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -23,10 +24,10 @@ struct ContentView: View {
                         ForEach(store.deviceOrder, id: \.self) { id in
                             if let d = store.devices[id] {
                                 Button {
-                                    store.selectedDeviceID = id
+                                    store.selectDevice(id)
                                 } label: {
                                     HStack {
-                                        Circle().fill(d.isOnline ? Color.green : Color.gray).frame(width: 6, height: 6)
+                                        Circle().fill(d.isOnline(at: tick) ? Color.green : Color.gray).frame(width: 6, height: 6)
                                         Text(store.displayName(for: id))
                                         if store.selectedDeviceID == id { Image(systemName: "checkmark") }
                                     }
@@ -35,7 +36,7 @@ struct ContentView: View {
                         }
                     } label: {
                         HStack(spacing: 2) {
-                            Text(store.selectedDeviceID.map { store.displayName(for: $0) } ?? "选择设备")
+                            Text(store.selectedDevice.map { store.displayName(for: $0.id) } ?? "选择设备")
                             Image(systemName: "chevron.down").font(.system(size: 8))
                         }
                         .font(.system(size: 11, weight: .medium))
@@ -44,6 +45,7 @@ struct ContentView: View {
                     .menuIndicator(.hidden)
                     .menuStyle(.borderlessButton)
                     .fixedSize()
+                    .disabled(store.isSelectionLocked)
                 } else if let d = store.selectedDevice {
                     Text(d.alias)
                         .font(.system(size: 11))
@@ -64,11 +66,20 @@ struct ContentView: View {
             }
             .padding(.horizontal, 4)
 
-            // 极简状态条（仅在刷机/校准/出错时显示）
+            // 极简状态条（仅在刷机/校准/历史同步/出错时显示）
             if ota.inProgress {
                 statusBar(text: "刷写固件 \(Int(ota.progress * 100))%", progress: ota.progress, spinning: true)
             } else if store.calibrating {
                 statusBar(text: "处理中…", progress: nil, spinning: true)
+            } else if historySync.inProgress {
+                let st = historySync.activeState
+                let suffix = historySync.activeDeviceID.flatMap { id in
+                    store.devices.count > 1 ? " · \(store.displayName(for: id))" : nil
+                } ?? ""
+                let text = (st?.totalCount ?? 0) > 0
+                    ? "同步历史 \(st!.receivedCount)/\(st!.totalCount)\(suffix)"
+                    : "正在校时并同步历史…\(suffix)"
+                statusBar(text: text, progress: st?.progress, spinning: true)
             } else if let msg = ota.statusText, msg.contains("❌") {
                 statusBar(text: msg.replacingOccurrences(of: "❌ ", with: ""), progress: nil, spinning: false, isError: true)
             }
@@ -83,7 +94,8 @@ struct ContentView: View {
         .padding(14)
         .frame(width: 350)
         .background(Color(nsColor: .windowBackgroundColor))
-        .onReceive(timer) { tick = $0 }
+        // Timer.publish 发出的是计划 fireDate，App Nap/合并触发时会落后于真实时钟，这里取真实当前时间
+        .onReceive(timer) { _ in tick = Date() }
     }
 
     private func statusBar(text: String, progress: Double?, spinning: Bool, isError: Bool = false) -> some View {
@@ -110,7 +122,7 @@ struct ContentView: View {
         let settling = store.isCO2Settling(at: tick)
         let level = AQLevel.co2(r.co2)
         let recent = store.history.filter { $0.date >= r.date.addingTimeInterval(-7200) }
-        let vals = recent.map { Double($0.co2) }
+        let vals = recent.compactMap { HistoryMetric.co2.value(of: $0) }
         let lo = Int(vals.min() ?? Double(r.co2))
         let hi = Int(vals.max() ?? Double(r.co2))
 
@@ -243,11 +255,12 @@ struct ContentView: View {
     private func gridCards(_ r: AirReading) -> some View {
         let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
         return LazyVGrid(columns: cols, spacing: 8) {
-            metricCard(title: "PM2.5", value: "\(r.pm25)", unit: "µg/m³",
-                       level: pmCardLevel(), subtitle: pmCardSubtitle(r)) { openHistory(.pm25) }
+            metricCard(title: "PM2.5", value: r.pm25.map(String.init) ?? "--", unit: "µg/m³",
+                       level: r.pm25 == nil ? .good : pmCardLevel(r), subtitle: pmCardSubtitle(r)) { openHistory(.pm25) }
 
-            metricCard(title: "PM10", value: "\(r.pm10)", unit: "µg/m³",
-                       level: AQLevel.pm10(r.pm10), subtitle: pmText(r.pm10)) { openHistory(.pm10) }
+            metricCard(title: "PM10", value: r.pm10.map(String.init) ?? "--", unit: "µg/m³",
+                       level: r.pm10.map { AQLevel.pm10($0) } ?? .good,
+                       subtitle: r.pm10.map { pmText($0) } ?? "暂无数据") { openHistory(.pm10) }
 
             if let hcho = r.hcho {
                 metricCard(title: "甲醛", value: String(format: "%.2f", hcho), unit: "mg/m³",
@@ -256,11 +269,13 @@ struct ContentView: View {
                 metricCard(title: "TVOC", value: "--", unit: "ppb", level: .good, subtitle: "未接模块")
             }
 
-            metricCard(title: "温度", value: String(format: "%.1f", r.temp), unit: "℃",
-                       level: tempLevel(r.temp), subtitle: tempText(r.temp)) { openHistory(.temp) }
+            metricCard(title: "温度", value: r.thValid ? String(format: "%.1f", r.temp) : "--", unit: "℃",
+                       level: r.thValid ? tempLevel(r.temp) : .good,
+                       subtitle: r.thValid ? tempText(r.temp) : "暂无数据") { openHistory(.temp) }
 
-            metricCard(title: "湿度", value: "\(Int(r.hum.rounded()))", unit: "%",
-                       level: humLevel(r.hum), subtitle: humText(r.hum)) { openHistory(.hum) }
+            metricCard(title: "湿度", value: r.thValid ? "\(Int(r.hum.rounded()))" : "--", unit: "%",
+                       level: r.thValid ? humLevel(r.hum) : .good,
+                       subtitle: r.thValid ? humText(r.hum) : "暂无数据") { openHistory(.hum) }
 
             connectionCard(r)
         }
@@ -298,8 +313,8 @@ struct ContentView: View {
     }
 
     private func connectionCard(_ r: AirReading) -> some View {
-        let ago = Int(tick.timeIntervalSince(store.lastUpdate ?? r.date))
-        let online = ago < 15
+        let ago = Int(tick.timeIntervalSince(store.selectedDevice?.lastSeen ?? r.date))
+        let online = store.selectedDevice?.isOnline(at: tick) ?? false
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
                 Circle().fill(online ? Color.green : Color.orange).frame(width: 5, height: 5)
@@ -317,13 +332,21 @@ struct ContentView: View {
 
     // MARK: - 空状态
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            ProgressView().scaleEffect(0.85)
-            Text(store.btState == .poweredOn ? "等待设备广播…" : "请开启蓝牙")
+        let offlineDevice = store.selectedDevice != nil
+        return VStack(spacing: 10) {
+            if !offlineDevice || store.btState != .poweredOn {
+                ProgressView().scaleEffect(0.85)
+            }
+            Text(store.btState != .poweredOn ? "请开启蓝牙" : (offlineDevice ? "设备当前离线" : "等待设备广播…"))
                 .font(.system(size: 13, weight: .medium))
-            Text("请关闭手机蓝牙")
+            Text(offlineDevice ? "等待广播恢复实时数据，历史记录已保留" : "请关闭手机蓝牙")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
+            if offlineDevice {
+                Button("查看历史趋势") { openHistory(.co2) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
         }
         .padding(28)
         .frame(maxWidth: .infinity)
@@ -343,27 +366,24 @@ struct ContentView: View {
     }
     private func pmText(_ v: Int) -> String { v <= 35 ? "优" : (v <= 75 ? "良" : "轻度污染") }
 
-    private func pmCardLevel() -> AQLevel {
-        guard let st = store.pmStatus else { return .fresh }
+    private func pmCardLevel(_ r: AirReading) -> AQLevel {
+        guard let st = store.pmStatus, !st.isStale(at: tick) else {
+            return r.pm25.map { AQLevel.pm25($0) } ?? .good
+        }
         switch st.state {
         case 2: return .fresh      // 测量中：绿点
         case 1: return .fair       // 预热中：橙点
-        default: return .good      // 休眠中：黄/蓝点
+        default: return .good      // 休眠中：黄点
         }
     }
 
     private func pmCardSubtitle(_ r: AirReading) -> String {
-        guard let st = store.pmStatus else { return pmText(r.pm25) }
-        let rem = st.liveRemain(at: tick)
-        if st.state == 0 {
-            return "休眠 · \(fmtMMSS(rem))后开启"
+        if let st = store.pmStatus, let text = st.countdownSubtitle(at: tick) {
+            return text
         }
-        return "\(st.stateText) · 剩\(fmtMMSS(rem))"
+        return r.pm25.map { pmText($0) } ?? "暂无数据"
     }
 
-    private func fmtMMSS(_ s: Int) -> String {
-        String(format: "%02d:%02d", s / 60, s % 60)
-    }
     private func tempLevel(_ t: Double) -> AQLevel { (18...28).contains(t) ? .fresh : .good }
     private func tempText(_ t: Double) -> String { t < 18 ? "偏冷" : (t > 28 ? "偏热" : "舒适") }
     private func humLevel(_ h: Double) -> AQLevel { (35...70).contains(h) ? .fresh : .good }

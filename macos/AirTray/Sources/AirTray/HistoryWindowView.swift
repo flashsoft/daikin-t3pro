@@ -2,6 +2,8 @@ import SwiftUI
 
 struct HistoryWindowView: View {
     @EnvironmentObject var store: SensorStore
+    @EnvironmentObject var ota: OTAManager
+    @EnvironmentObject var historySync: HistorySyncManager
     @State private var rangeHours: Double = 24
 
     private var metric: HistoryMetric { store.historyMetric }
@@ -12,17 +14,6 @@ struct HistoryWindowView: View {
         return store.history.filter { $0.date >= cutoff }
     }
 
-    private func value(of r: AirReading) -> Double {
-        switch metric {
-        case .co2: return Double(r.co2)
-        case .pm25: return Double(r.pm25)
-        case .pm10: return Double(r.pm10)
-        case .temp: return r.temp
-        case .hum: return r.hum
-        case .settings: return 0
-        }
-    }
-
     var body: some View {
         VStack(spacing: 16) {
             // 顶部 Tab 栏
@@ -30,7 +21,7 @@ struct HistoryWindowView: View {
                 if store.devices.count > 1 {
                     Picker("", selection: Binding(
                         get: { store.selectedDeviceID },
-                        set: { store.selectedDeviceID = $0 }
+                        set: { store.selectDevice($0) }
                     )) {
                         ForEach(store.deviceOrder, id: \.self) { id in
                             Text(store.displayName(for: id)).tag(Optional(id))
@@ -38,6 +29,7 @@ struct HistoryWindowView: View {
                     }
                     .pickerStyle(.menu)
                     .frame(width: 120)
+                    .disabled(store.isSelectionLocked)
                 }
                 Spacer()
                 Picker("指标", selection: Binding(
@@ -64,13 +56,13 @@ struct HistoryWindowView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 680, minHeight: 420)
+        .frame(minWidth: 680, minHeight: 600)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private var chartContent: some View {
-        let pts = filtered
-        let vals = pts.map { value(of: $0) }
+        let pts = metric.validPoints(in: filtered)
+        let vals = pts.map(\.value)
 
         return VStack(spacing: 16) {
             let settling = metric == .co2 && store.isCO2Settling(at: Date())
@@ -97,10 +89,10 @@ struct HistoryWindowView: View {
             VStack(spacing: 0) {
                 HStack {
                     if metric == .pm25, let st = store.pmStatus {
-                        TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                        TimelineView(.periodic(from: .now, by: 1.0)) { _ in
                             HStack(spacing: 6) {
                                 Circle().fill(pmStateColor(st.state)).frame(width: 6, height: 6)
-                                Text(pmStatusDetail(st, at: ctx.date))
+                                Text(pmStatusDetail(st, at: Date()))
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
                             }
@@ -156,14 +148,7 @@ struct HistoryWindowView: View {
     }
 
     private func pmStatusDetail(_ st: PMWorkStatus, at now: Date) -> String {
-        let el = st.liveElapsed(at: now)
-        let rem = st.liveRemain(at: now)
-        let elStr = String(format: "%02d:%02d", el / 60, el % 60)
-        let remStr = String(format: "%02d:%02d", rem / 60, rem % 60)
-        if st.state == 0 {
-            return "PM2.5 休眠中 · 已休眠 \(elStr) · \(remStr) 后开启"
-        }
-        return "PM2.5 \(st.stateText) · 已开启 \(elStr) · 剩余 \(remStr)"
+        st.detailText(at: now).map { "PM2.5 \($0)" } ?? "PM2.5 状态等待设备刷新…"
     }
 
     private func axisTime(_ d: Date) -> String {

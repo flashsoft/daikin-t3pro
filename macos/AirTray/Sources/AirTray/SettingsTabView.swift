@@ -5,17 +5,23 @@ import Combine
 struct SettingsTabView: View {
     @EnvironmentObject var store: SensorStore
     @EnvironmentObject var ota: OTAManager
+    @EnvironmentObject var historySync: HistorySyncManager
     @State private var tick = Date()
     @State private var aliasText = ""
     @State private var showCalConfirm = false
     @State private var showUnbindConfirm = false
+    @State private var showReflashConfirm = false
+    @State private var actionDeviceID: UUID?
 
+    private static let bundledFirmware = BundledFirmware.load()
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        let isOnline = store.lastUpdate.map { tick.timeIntervalSince($0) < 15 } ?? false
-        let busy = store.calibrating || ota.inProgress
+        let isOnline = store.selectedDevice?.isOnline(at: tick) ?? false
+        let busy = store.isSelectionLocked
+        let otaDisabled = busy || !isOnline || store.latest?.canAttemptOTA == false
 
+        ScrollView {
         VStack(spacing: 16) {
             // 顶部 3 张状态卡片（与图表页统计卡片同款）
             HStack(spacing: 12) {
@@ -39,7 +45,7 @@ struct SettingsTabView: View {
                     if store.devices.count > 1 {
                         Picker("", selection: Binding(
                             get: { store.selectedDeviceID },
-                            set: { store.selectedDeviceID = $0 }
+                            set: { store.selectDevice($0) }
                         )) {
                             ForEach(store.deviceOrder, id: \.self) { id in
                                 Text(store.displayName(for: id)).tag(Optional(id))
@@ -47,11 +53,12 @@ struct SettingsTabView: View {
                         }
                         .pickerStyle(.menu)
                         .frame(width: 130)
+                        .disabled(busy)
                     }
                     TextField("备注名", text: $aliasText)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 160)
-                        .onSubmit { saveAlias() }
+                        .onSubmit { saveAlias(for: store.selectedDeviceID) }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -61,9 +68,10 @@ struct SettingsTabView: View {
                     HStack {
                         Text("PM2.5 模块").foregroundStyle(.secondary)
                         Spacer()
-                        Text(pmModuleText(st))
+                        Text(st.detailText(at: tick) ?? "等待设备刷新…")
                             .font(.system(size: 12))
-                            .foregroundStyle(st.state == 0 ? .blue : (st.state == 1 ? .orange : .green))
+                            .foregroundStyle(st.isStale(at: tick) ? Color.secondary
+                                             : (st.state == 0 ? .blue : (st.state == 1 ? .orange : .green)))
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -90,11 +98,14 @@ struct SettingsTabView: View {
                             .foregroundStyle(.green)
                     }
                     if store.latest?.bound == true {
-                        Button("解绑", role: .destructive) { showUnbindConfirm = true }
-                            .disabled(busy)
+                        Button("解绑", role: .destructive) {
+                            actionDeviceID = store.selectedDeviceID
+                            showUnbindConfirm = true
+                        }
+                        .disabled(busy || !isOnline)
                     } else {
                         Button("绑定") { store.enterBindMode() }
-                            .disabled(busy || store.latest == nil)
+                            .disabled(busy || !isOnline)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -113,8 +124,27 @@ struct SettingsTabView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(msg.contains("成功") || msg.contains("清除") ? .green : .secondary)
                     }
-                    Button("校准零点 (420ppm)") { showCalConfirm = true }
-                        .disabled(busy || store.latest == nil)
+                    Button("校准零点 (420ppm)") {
+                        actionDeviceID = store.selectedDeviceID
+                        showCalConfirm = true
+                    }
+                    .disabled(busy || !isOnline)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                Divider().padding(.leading, 14)
+
+                // 历史同步（校时 + 10 分钟增量补回）
+                HStack(spacing: 8) {
+                    Text("历史同步").foregroundStyle(.secondary)
+                    Spacer()
+                    historySyncStatusView
+                    Button("立即同步") {
+                        if let id = store.selectedDeviceID {
+                            historySync.syncNow(for: id, at: tick)
+                        }
+                    }
+                    .disabled(busy || !isOnline || !historySync.canManualSync(for: store.selectedDeviceID, at: tick))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -125,9 +155,15 @@ struct SettingsTabView: View {
                     HStack {
                         Text("固件升级").foregroundStyle(.secondary)
                         if let r = store.latest, r.fwVersion != nil {
-                            Text(r.otaReady ? "蓝牙 OTA 可用 · \(r.bootSlotName)" : "当前分区表不支持蓝牙 OTA")
-                                .font(.system(size: 11))
-                                .foregroundStyle(r.otaReady ? .green : .orange)
+                            if r.reportsOTACapability {
+                                Text(r.otaReady ? "蓝牙 OTA 可用 · \(r.bootSlotName)" : "当前分区表不支持蓝牙 OTA")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(r.otaReady ? .green : .orange)
+                            } else {
+                                Text("旧固件未上报 OTA 分区，可直接尝试升级")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         Spacer()
                         if let msg = ota.statusText, !ota.inProgress {
@@ -138,13 +174,46 @@ struct SettingsTabView: View {
                         if ota.inProgress {
                             Text("\(Int(ota.progress * 100))%").font(.system(size: 12, design: .monospaced))
                             Button("取消") { ota.cancel() }
-                        } else {
-                            Button("选择固件 (.bin)…") { pickFirmware() }
-                                .disabled(busy || store.latest == nil || store.latest?.otaReady == false)
                         }
                     }
                     if ota.inProgress {
                         ProgressView(value: ota.progress)
+                    } else {
+                        HStack(spacing: 8) {
+                            if let fw = Self.bundledFirmware {
+                                Text("内置固件 v\(fw.version.description)")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                switch fw.action(forDeviceVersion: store.latest?.fwVersion) {
+                                case .upgrade:
+                                    Button("一键升级到 v\(fw.version.description)") { startBundledOTA(fw) }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(otaDisabled)
+                                case .reinstall:
+                                    if store.latest?.fwVersion == fw.version.description {
+                                        Text("已是最新")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.green)
+                                    }
+                                    Button("重新刷入") { showReflashConfirm = true }
+                                        .controlSize(.small)
+                                        .disabled(otaDisabled)
+                                case .newerOnDevice:
+                                    Text("设备版本高于内置固件")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Button("选择 .bin…") { pickFirmware() }
+                                    .controlSize(.small)
+                                    .disabled(otaDisabled)
+                            } else {
+                                Spacer()
+                                Button("选择固件 (.bin)…") { pickFirmware() }
+                                    .disabled(otaDisabled)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 14)
@@ -160,17 +229,29 @@ struct SettingsTabView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .top)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear { aliasText = store.selectedDevice?.alias ?? "" }
-        .onChange(of: store.selectedDeviceID) { _, _ in aliasText = store.selectedDevice?.alias ?? "" }
-        .onDisappear { saveAlias() }
-        .onReceive(timer) { tick = $0 }
+        .onChange(of: store.selectedDeviceID) { oldID, _ in
+            saveAlias(for: oldID)
+            aliasText = store.selectedDevice?.alias ?? ""
+        }
+        .onDisappear { saveAlias(for: store.selectedDeviceID) }
+        // 同上：避免 Timer.publish 的 fireDate 滞后导致倒计时出现负数
+        .onReceive(timer) { _ in tick = Date() }
         .confirmationDialog("在室外新鲜空气稳定后校准？", isPresented: $showCalConfirm, titleVisibility: .visible) {
-            Button("校准为 420ppm") { store.calibrateCO2(ppm: 420) }
+            Button("校准为 420ppm") { store.calibrateCO2(ppm: 420, for: actionDeviceID) }
             Button("取消", role: .cancel) {}
         }
         .confirmationDialog("清除绑定并重启？", isPresented: $showUnbindConfirm, titleVisibility: .visible) {
-            Button("清除绑定", role: .destructive) { store.unbindMijia() }
+            Button("清除绑定", role: .destructive) { store.unbindMijia(for: actionDeviceID) }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("设备已是该版本，仍要重新刷入内置固件？", isPresented: $showReflashConfirm, titleVisibility: .visible) {
+            Button("重新刷入") {
+                if let fw = Self.bundledFirmware { startBundledOTA(fw) }
+            }
             Button("取消", role: .cancel) {}
         }
     }
@@ -190,16 +271,54 @@ struct SettingsTabView: View {
         return bad.joined(separator: " ") + " 异常"
     }
 
-    private func pmModuleText(_ st: PMWorkStatus) -> String {
-        let now = Date()
-        let el = st.liveElapsed(at: now)
-        let rem = st.liveRemain(at: now)
-        let elStr = String(format: "%d分%02d秒", el / 60, el % 60)
-        let remStr = String(format: "%d分%02d秒", rem / 60, rem % 60)
-        if st.state == 0 {
-            return "休眠中 · 已休眠 \(elStr) · \(remStr)后开启"
+    @ViewBuilder
+    private var historySyncStatusView: some View {
+        let selectedID = store.selectedDeviceID
+        let st = historySync.state(for: selectedID)
+        let supported = store.selectedDevice?.historySupported == true
+
+        if !supported || st.phase == .unsupported {
+            Text("当前固件不支持")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        } else if historySync.inProgress {
+            ProgressView().scaleEffect(0.6).frame(width: 12, height: 12)
+            if historySync.activeDeviceID == selectedID {
+                Text(st.totalCount > 0 ? "同步中 \(st.receivedCount)/\(st.totalCount)" : "校时同步中…")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("其他设备同步中…")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        } else if st.phase == .queued {
+            Text("排队等待同步…")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        } else if st.phase == .failed, let err = st.errorMessage {
+            Text(err)
+                .font(.system(size: 11))
+                .foregroundStyle(.red)
+                .lineLimit(1)
+        } else if let last = st.lastSyncAt {
+            Text(st.lastAddedCount > 0
+                 ? "最近 \(formatSyncTime(last)) · 补回 \(st.lastAddedCount) 条"
+                 : "最近 \(formatSyncTime(last)) · 已是最新")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        } else {
+            Text("等待自动同步")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
         }
-        return "\(st.stateText) · 已开启 \(elStr) · 剩余 \(remStr)"
+    }
+
+    private func formatSyncTime(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
     }
 
     private func statusCard(title: String, value: String, color: Color) -> some View {
@@ -217,12 +336,26 @@ struct SettingsTabView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    private func saveAlias() {
-        guard let id = store.selectedDeviceID else { return }
+    private func saveAlias(for id: UUID?) {
+        guard let id else { return }
         store.renameDevice(id, alias: aliasText)
     }
 
+    /// 一键刷入内置固件：写入备用 OTA 分区、设备校验通过才切换，过程中可取消
+    private func startBundledOTA(_ fw: BundledFirmware) {
+        guard !store.isSelectionLocked else {
+            ota.statusText = "❌ 设备正忙，请稍后再试"
+            return
+        }
+        if let (central, p) = store.bleTarget() {
+            ota.start(central: central, peripheral: p, fileURL: fw.url)
+        } else {
+            ota.statusText = "❌ 未找到设备广播"
+        }
+    }
+
     private func pickFirmware() {
+        let targetID = store.selectedDeviceID
         let panel = NSOpenPanel()
         panel.title = "选择固件 (.bin)"
         panel.allowedContentTypes = [.data]
@@ -232,12 +365,21 @@ struct SettingsTabView: View {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
         let defaultDir = repoRoot.appendingPathComponent("esp32/t3pro_adv/build")
         if FileManager.default.fileExists(atPath: defaultDir.path) {
             panel.directoryURL = defaultDir
         }
         panel.begin { resp in
             guard resp == .OK, let url = panel.url else { return }
+            guard !store.isSelectionLocked else {
+                ota.statusText = "❌ 设备正忙，请稍后再试"
+                return
+            }
+            guard store.selectedDeviceID == targetID else {
+                ota.statusText = "❌ 设备已切换，请重新选择固件"
+                return
+            }
             if let (central, p) = store.bleTarget() {
                 ota.start(central: central, peripheral: p, fileURL: url)
             } else {

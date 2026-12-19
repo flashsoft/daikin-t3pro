@@ -12,6 +12,11 @@ let package = Package(
             name: "AirTray",
             path: "Sources/AirTray",
             swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "AirTrayTests",
+            dependencies: ["AirTray"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]
 )

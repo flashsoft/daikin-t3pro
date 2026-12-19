@@ -8,11 +8,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var historyWindow: NSWindow?
     private let store = SensorStore()
     private let ota = OTAManager()
+    private let historySync = HistorySyncManager()
     private var timer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         store.otaManager = ota
+        historySync.attach(store: store)
+        ota.busyCheck = { [weak store] in store?.isBLEBusy ?? false }
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(showHistoryWindow),
@@ -32,7 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.animates = true
         popover.appearance = NSAppearance(named: .aqua)
         let hosting = NSHostingController(
-            rootView: ContentView().environmentObject(store).environmentObject(ota)
+            rootView: ContentView()
+                .environmentObject(store)
+                .environmentObject(ota)
+                .environmentObject(historySync)
         )
         hosting.sizingOptions = [.preferredContentSize]
         hosting.view.wantsLayer = true
@@ -81,9 +87,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 rootView: HistoryWindowView()
                     .environmentObject(store)
                     .environmentObject(ota)
+                    .environmentObject(historySync)
             )
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 760, height: 500),
+                contentRect: NSRect(x: 0, y: 0, width: 760, height: 660),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered, defer: false
             )

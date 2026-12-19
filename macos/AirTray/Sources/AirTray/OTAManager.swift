@@ -8,6 +8,9 @@ final class OTAManager: NSObject, ObservableObject, CBPeripheralDelegate {
     @Published var progress: Double = 0
     @Published var statusText: String?
 
+    /// 由 AppDelegate 注入：校准或历史同步占用蓝牙时返回 true，避免 OTA 收尾误重启扫描
+    var busyCheck: (() -> Bool)?
+
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var otaChar: CBCharacteristic?
@@ -93,6 +96,7 @@ final class OTAManager: NSObject, ObservableObject, CBPeripheralDelegate {
         // 延迟恢复扫描
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self = self, let c = self.central, c.state == .poweredOn else { return }
+            guard self.busyCheck?() != true else { return }
             c.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
         }
     }

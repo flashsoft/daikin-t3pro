@@ -18,6 +18,27 @@ mkdir -p "${APP_DIR}/Contents/MacOS"
 cp ".build/release/AirTray" "${APP_DIR}/Contents/MacOS/AirTray"
 cp "Info.plist" "${APP_DIR}/Contents/Info.plist"
 
+# 内置最新固件（放在签名之前，确保资源一并纳入签名）
+FW_BIN="../../esp32/t3pro_adv/build/t3pro_adv.bin"
+FW_VERSION_HDR="../../esp32/t3pro_adv/main/version.h"
+if [[ -f "${FW_BIN}" && -f "${FW_VERSION_HDR}" ]]; then
+    FW_VER="$(sed -n 's/^#define[[:space:]]\{1,\}T3PRO_FW_VERSION_STR[[:space:]]\{1,\}"\([^"]*\)".*/\1/p' "${FW_VERSION_HDR}")"
+    mkdir -p "${APP_DIR}/Contents/Resources"
+    cp "${FW_BIN}" "${APP_DIR}/Contents/Resources/t3pro_adv.bin"
+    printf '%s\n' "${FW_VER}" > "${APP_DIR}/Contents/Resources/t3pro_adv.version"
+    echo "==> Bundled firmware v${FW_VER} ($(wc -c < "${FW_BIN}" | tr -d ' ') bytes)"
+    shopt -s nullglob
+    for src in ../../esp32/t3pro_adv/main/*.[ch] ../../esp32/t3pro_adv/partitions.csv; do
+        if [[ "${src}" -nt "${FW_BIN}" ]]; then
+            echo "!! 提醒：${src} 比 t3pro_adv.bin 更新，建议先执行 idf.py build 再打包"
+            break
+        fi
+    done
+    shopt -u nullglob
+else
+    echo "!! 未找到 ${FW_BIN}，本次打包不内置固件（仅保留手动选择 .bin）"
+fi
+
 # 优先使用固定的本地自签名证书：Bundle ID + 证书不变，重新编译不会反复弹蓝牙权限。
 if security find-certificate -c "${SIGN_IDENTITY}" "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
     echo "==> Signing with persistent identity: ${SIGN_IDENTITY}"
