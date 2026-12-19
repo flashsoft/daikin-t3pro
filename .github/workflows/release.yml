@@ -122,21 +122,29 @@ jobs:
           path: release/${{ matrix.pkg }}
           if-no-files-found: error
 
-  # 3. Mac 托盘程序（AirTray.app）
+  # 3. Mac 托盘程序（AirTray.app，内置本次构建的最新固件以支持一键升级）
   mac-app:
+    needs: firmware
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build and package AirTray.app
+      - name: Download built firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: firmware-packages
+          path: dist
+
+      - name: Place firmware for bundling into AirTray.app
+        shell: bash
+        run: python3 -c "import zipfile; zipfile.ZipFile('dist/daikin-t3pro-esp32-firmware.zip').extract('t3pro_adv.bin', 'esp32/t3pro_adv/build')"
+
+      - name: Build and package AirTray.app (with bundled firmware)
         working-directory: macos/AirTray
         run: |
-          swift build -c release
-          mkdir -p dist/AirTray.app/Contents/MacOS ../../dist
-          cp .build/release/AirTray dist/AirTray.app/Contents/MacOS/AirTray
-          cp Info.plist dist/AirTray.app/Contents/Info.plist
-          codesign --force --deep --sign - dist/AirTray.app
-          ditto -c -k --sequesterRsrc --keepParent dist/AirTray.app ../../dist/AirTray-macOS.zip
+          ./build_app.sh
+          mkdir -p ../../dist
+          ditto -c -k --sequesterRsrc --keepParent build/AirTray.app ../../dist/AirTray-macOS.zip
 
       - name: Upload AirTray package
         uses: actions/upload-artifact@v4
